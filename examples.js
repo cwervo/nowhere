@@ -2,6 +2,181 @@
 // uses them as known-good model output.
 window.NW_EXAMPLES = [
 {
+  name: 'Nearby on Wikipedia',
+  match: /(wiki\w*.*\b(map|near\w*|around)\b|\b(map|near\w*)\b.*wiki)/i,
+  code: `import { useState, useEffect } from 'react'
+import { Map, Sheet, Stack, Row, Button, Input, List, Muted, Img, useGet, useSaved, toast } from 'nowhere'
+
+const r3 = n => Math.round(n * 1000) / 1000
+
+export default function App() {
+  const [center, setCenter] = useSaved('center', [40.7128, -74.006])
+  const [zoom, setZoom] = useSaved('zoom', 14)
+  const [saved, setSaved] = useSaved('saved', [])
+  const [open, setOpen] = useState(null)
+  const [showSaved, setShowSaved] = useState(false)
+  const [text, setText] = useState('')
+  const [find, setFind] = useState(null)
+  const near = useGet('https://en.wikipedia.org/w/api.php?action=query&list=geosearch&gscoord=' + r3(center[0]) + '|' + r3(center[1]) + '&gsradius=10000&gslimit=30&format=json')
+  const sum = useGet(open ? 'https://en.wikipedia.org/api/rest_v1/page/summary/' + encodeURIComponent(open.title.replace(/ /g, '_')) : null)
+  const place = useGet(find ? 'https://nominatim.openstreetmap.org/search?q=' + encodeURIComponent(find) + '&format=json&limit=1' : null)
+  useEffect(() => {
+    if (!place.data) return
+    if (place.data[0]) { setCenter([+place.data[0].lat, +place.data[0].lon]); setZoom(15) } else toast('No place called ' + find)
+    setFind(null)
+  }, [place.data])
+  const pts = (near.data && near.data.query && near.data.query.geosearch) || []
+  const isSaved = t => saved.some(s => s.title === t)
+  const toggle = a => { setSaved(isSaved(a.title) ? saved.filter(s => s.title !== a.title) : [...saved, { id: a.pageid || a.title, title: a.title, lat: a.lat, lon: a.lon }]); toast(isSaved(a.title) ? 'Removed' : 'Saved') }
+  return <div style={{ height: '100%', display: 'flex', flexDirection: 'column', gap: 8, padding: 8 }}>
+    <Row>
+      <Input value={text} onChange={setText} onSubmit={() => text.trim() && setFind(text.trim())} placeholder="Go to a place" />
+      <Button kind="quiet" onPress={() => setShowSaved(!showSaved)}>{showSaved ? 'Map' : 'Saved ' + saved.length}</Button>
+    </Row>
+    {showSaved
+      ? <div style={{ flex: 1, overflow: 'auto' }}><List items={saved} empty="Nothing saved yet. Tap a pin, then Save."
+          onPress={a => { setShowSaved(false); setCenter([a.lat, a.lon]); setOpen(a) }} onHold={toggle} render={a => a.title} /></div>
+      : <Map style={{ flex: 1 }} center={center} zoom={zoom} active={open && (open.pageid || open.id)}
+          markers={pts.map(p => ({ id: p.pageid, lat: p.lat, lon: p.lon, label: p.title }))}
+          onMove={v => { setCenter(v.center); setZoom(v.zoom) }}
+          onMarker={m => setOpen(pts.find(p => p.pageid === m.id))} />}
+    <Muted>{near.loading ? 'Looking around…' : near.error ? near.error.message : pts.length + ' articles nearby'}</Muted>
+    <Sheet open={!!open} onClose={() => setOpen(null)} title={open && open.title}>
+      {open && <Stack>
+        {sum.data && sum.data.thumbnail && <Img src={sum.data.thumbnail.source} style={{ width: '100%', maxHeight: 200, objectFit: 'cover', borderRadius: 12 }} />}
+        <p style={{ margin: 0 }}>{sum.loading ? 'Loading…' : sum.error ? sum.error.message : sum.data && sum.data.extract}</p>
+        <Row><Button onPress={() => toggle(open)}>{isSaved(open.title) ? 'Unsave' : 'Save'}</Button><Button kind="quiet" onPress={() => setOpen(null)}>Close</Button></Row>
+      </Stack>}
+    </Sheet>
+  </div>
+}`
+},
+{
+  name: 'Archive explorer',
+  match: /\b(internet archive|archive\.org|archive|old (radio|films?|movies|books|records)|public domain)\b/i,
+  code: `import { useState } from 'react'
+import { Screen, Stack, Row, Input, Button, List, Sheet, Muted, Img, useGet, useSaved, toast } from 'nowhere'
+
+const strip = s => String(s || '').replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim()
+
+export default function App() {
+  const [q, setQ] = useSaved('query', 'old time radio')
+  const [text, setText] = useState(q)
+  const [favs, setFavs] = useSaved('favorites', [])
+  const [showFavs, setShowFavs] = useState(false)
+  const [open, setOpen] = useState(null)
+  const res = useGet(q ? 'https://archive.org/advancedsearch.php?q=' + encodeURIComponent(q) + '&fl[]=identifier&fl[]=title&fl[]=year&fl[]=mediatype&rows=30&output=json' : null)
+  const meta = useGet(open ? 'https://archive.org/metadata/' + encodeURIComponent(open.identifier) : null)
+  const isFav = d => favs.some(f => f.identifier === d.identifier)
+  const toggle = d => { setFavs(isFav(d) ? favs.filter(f => f.identifier !== d.identifier) : [...favs, { identifier: d.identifier, title: d.title, year: d.year || '', mediatype: d.mediatype || '' }]); toast(isFav(d) ? 'Removed from favorites' : 'Saved to favorites') }
+  const docs = showFavs ? favs : ((res.data && res.data.response && res.data.response.docs) || [])
+  const m = (meta.data && meta.data.metadata) || {}
+  return <Screen title="Archive" actions={<Button kind="quiet" onPress={() => setShowFavs(!showFavs)}>{showFavs ? 'Search' : 'Favorites ' + favs.length}</Button>}>
+    <Stack>
+      {!showFavs && <Row><Input value={text} onChange={setText} onSubmit={() => setQ(text.trim())} placeholder="Search the Internet Archive" /><Button onPress={() => setQ(text.trim())}>Search</Button></Row>}
+      {!showFavs && <Muted>{res.loading ? 'Searching…' : res.error ? res.error.message : docs.length + ' results · hold one to favorite'}</Muted>}
+      <List items={docs} keyOf={d => d.identifier} empty={showFavs ? 'No favorites yet.' : res.loading ? 'Searching…' : 'No results.'}
+        onPress={setOpen} onHold={toggle}
+        render={d => <Row style={{ width: '100%' }}>
+          <Img src={'https://archive.org/services/img/' + d.identifier} style={{ width: 48, height: 48, objectFit: 'cover', borderRadius: 8, flex: 'none' }} />
+          <div style={{ minWidth: 0 }}><div>{isFav(d) ? '★ ' : ''}{d.title}</div><Muted>{[d.year, d.mediatype].filter(Boolean).join(' · ')}</Muted></div>
+        </Row>} />
+    </Stack>
+    <Sheet open={!!open} onClose={() => setOpen(null)} title={open && open.title}>
+      {open && <Stack>
+        <Img src={'https://archive.org/services/img/' + open.identifier} style={{ width: '100%', maxHeight: 220, objectFit: 'contain', borderRadius: 12 }} />
+        {meta.loading ? <Muted>Loading…</Muted> : meta.error ? <Muted>{meta.error.message}</Muted> : <>
+          <Muted>{[].concat(m.creator || [], m.date || []).join(' · ')}</Muted>
+          <p style={{ margin: 0 }}>{strip(m.description).slice(0, 400)}</p>
+        </>}
+        <Muted>archive.org/details/{open.identifier}</Muted>
+        <Row><Button onPress={() => toggle(open)}>{isFav(open) ? 'Unfavorite' : 'Favorite'}</Button><Button kind="quiet" onPress={() => setOpen(null)}>Close</Button></Row>
+      </Stack>}
+    </Sheet>
+  </Screen>
+}`
+},
+{
+  name: 'Wikipedia reader',
+  match: /\b(wiki\w*|encyclopedia|reading list|articles?)\b/i,
+  code: `import { useState } from 'react'
+import { Screen, Stack, Row, Input, Button, List, Sheet, Muted, Img, useGet, useSaved, toast } from 'nowhere'
+
+const strip = s => String(s || '').replace(/<[^>]+>/g, '').replace(/&quot;/g, '"').replace(/&amp;/g, '&')
+
+export default function App() {
+  const [list, setList] = useSaved('reading', [])
+  const [tab, setTab] = useState('search')
+  const [text, setText] = useState('')
+  const [q, setQ] = useState('')
+  const [open, setOpen] = useState(null)
+  const res = useGet(q ? 'https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=' + encodeURIComponent(q) + '&srlimit=20&format=json' : null)
+  const sum = useGet(open ? 'https://en.wikipedia.org/api/rest_v1/page/summary/' + encodeURIComponent(open.replace(/ /g, '_')) : null)
+  const inList = t => list.some(x => x.title === t)
+  const add = t => { if (inList(t)) return; setList([...list, { id: crypto.randomUUID(), title: t, read: false }]); toast('Added to your reading list') }
+  const remove = t => { setList(list.filter(x => x.title !== t)); toast('Removed') }
+  const hits = (res.data && res.data.query && res.data.query.search) || []
+  const left = list.filter(x => !x.read).length
+  return <Screen title="Reader" actions={<Button kind="quiet" onPress={() => setTab(tab === 'search' ? 'list' : 'search')}>{tab === 'search' ? 'List ' + left : 'Search'}</Button>}>
+    {tab === 'search' ? <Stack>
+      <Row><Input value={text} onChange={setText} onSubmit={() => setQ(text.trim())} placeholder="Search Wikipedia" /><Button onPress={() => setQ(text.trim())}>Go</Button></Row>
+      {q && <Muted>{res.loading ? 'Searching…' : res.error ? res.error.message : hits.length + ' results · hold one to add it to your list'}</Muted>}
+      <List items={hits} keyOf={h => h.pageid} empty={q ? '' : 'Search for anything.'} onPress={h => setOpen(h.title)} onHold={h => add(h.title)}
+        render={h => <div><div>{inList(h.title) ? '+ ' : ''}{h.title}</div><Muted>{strip(h.snippet).slice(0, 90)}</Muted></div>} />
+    </Stack> : <Stack>
+      <Muted>{list.length ? left + ' to read · tap to mark read, hold to open' : 'Your reading list is empty.'}</Muted>
+      <List items={list} empty="" onPress={x => setList(list.map(y => y.id === x.id ? { ...y, read: !y.read } : y))} onHold={x => setOpen(x.title)}
+        render={x => <span style={{ textDecoration: x.read ? 'line-through' : 'none', opacity: x.read ? .55 : 1 }}>{x.title}</span>} />
+    </Stack>}
+    <Sheet open={!!open} onClose={() => setOpen(null)} title={open}>
+      {open && <Stack>
+        {sum.data && sum.data.thumbnail && <Img src={sum.data.thumbnail.source} style={{ width: '100%', maxHeight: 200, objectFit: 'cover', borderRadius: 12 }} />}
+        <p style={{ margin: 0 }}>{sum.loading ? 'Loading…' : sum.error ? sum.error.message : sum.data && sum.data.extract}</p>
+        <Row>{inList(open) ? <Button kind="danger" onPress={() => { remove(open); setOpen(null) }}>Remove from list</Button> : <Button onPress={() => add(open)}>Add to list</Button>}<Button kind="quiet" onPress={() => setOpen(null)}>Close</Button></Row>
+      </Stack>}
+    </Sheet>
+  </Screen>
+}`
+},
+{
+  name: 'Place notes',
+  match: /\b(maps?|pins?|places?|spots?|locations?)\b/i,
+  code: `import { useState } from 'react'
+import { Map, Sheet, Stack, Row, Input, TextArea, Button, Card, Muted, useSaved, toast } from 'nowhere'
+
+export default function App() {
+  const [pins, setPins] = useSaved('pins', [])
+  const [view, setView] = useSaved('view', { center: [40.7128, -74.006], zoom: 14 })
+  const [edit, setEdit] = useState(null)
+  const [sel, setSel] = useState(null)
+  const picked = pins.find(p => p.id === sel)
+  const save = () => {
+    const p = { ...edit, title: edit.title.trim() || 'Untitled place' }; const isNew = p.isNew; delete p.isNew
+    setPins(isNew ? [...pins, p] : pins.map(x => x.id === p.id ? p : x)); setEdit(null); setSel(p.id)
+  }
+  const remove = () => { setPins(pins.filter(x => x.id !== edit.id)); if (sel === edit.id) setSel(null); setEdit(null); toast('Pin removed') }
+  return <div style={{ height: '100%', display: 'flex', flexDirection: 'column', gap: 8, padding: 8 }}>
+    <Map style={{ flex: 1 }} center={view.center} zoom={view.zoom} active={sel}
+      markers={pins.map(p => ({ id: p.id, lat: p.lat, lon: p.lon, label: p.title }))}
+      onMove={v => setView({ center: v.center, zoom: v.zoom })}
+      onHold={ll => setEdit({ id: crypto.randomUUID(), lat: ll.lat, lon: ll.lon, title: '', note: '', isNew: true })}
+      onPress={() => setSel(null)}
+      onMarker={m => setSel(m.id === sel ? null : m.id)}
+      onMarkerHold={m => setEdit({ ...pins.find(p => p.id === m.id) })} />
+    {picked ? <Card onHold={() => setEdit({ ...picked })}><strong>{picked.title}</strong><Muted>{picked.note || 'No note'}</Muted></Card>
+      : <Muted>{pins.length} {pins.length === 1 ? 'pin' : 'pins'} · hold the map to drop one, tap a pin to see it, hold to edit</Muted>}
+    <Sheet open={!!edit} onClose={() => setEdit(null)} title={edit && edit.isNew ? 'New pin' : 'Edit pin'}>
+      {edit && <Stack>
+        <Input label="Name" value={edit.title} onChange={v => setEdit({ ...edit, title: v })} />
+        <TextArea label="Note" rows={3} value={edit.note} onChange={v => setEdit({ ...edit, note: v })} />
+        <Muted>{edit.lat.toFixed(4)}, {edit.lon.toFixed(4)}</Muted>
+        <Row><Button onPress={save}>Save</Button>{!edit.isNew && <Button kind="danger" onPress={remove}>Delete</Button>}</Row>
+      </Stack>}
+    </Sheet>
+  </div>
+}`
+},
+{
   name: 'Todo list',
   match: /\b(todo|to-do|task|chores?|list|grocer|shopping|checklist|errand)/i,
   code: `import { useState } from 'react'
@@ -255,7 +430,7 @@ export default function App() {
 },
 {
   name: 'Board',
-  match: /\b(draw|drawing|board|canvas|diagram|whiteboard|mood|map|plan|flow|brainstorm|sketch)\w*/i,
+  match: /\b(draw|drawing|board|canvas|diagram|whiteboard|mood|plan|flow|brainstorm|sketch)\w*/i,
   fallback: true,
   code: `import { Canvas } from 'nowhere'
 import { toRichText } from 'tldraw'

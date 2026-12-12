@@ -25,7 +25,7 @@ button,input,textarea,select{font:inherit;color:inherit}
 .nw-stack{display:flex;flex-direction:column}
 .nw-row{display:flex;align-items:center}
 .nw-grid{display:grid}
-.nw-btn{min-height:44px;padding:0 18px;border-radius:999px;border:0;font-weight:600;cursor:pointer;user-select:none;-webkit-user-select:none;touch-action:manipulation;transition:transform .08s}
+.nw-btn{min-height:44px;padding:0 18px;white-space:nowrap;flex:none;border-radius:999px;border:0;font-weight:600;cursor:pointer;user-select:none;-webkit-user-select:none;touch-action:manipulation;transition:transform .08s}
 .nw-btn:active{transform:scale(.97)}
 .nw-btn:disabled{opacity:.45}
 .nw-primary{background:var(--nw-accent);color:var(--nw-on-accent)}
@@ -62,6 +62,15 @@ textarea.nw-input{resize:vertical}
 .nw-canvas{position:relative;height:100%;min-height:300px}
 .nw-canvas .tl-container{position:absolute;inset:0}
 .nw-sketch{display:block;width:100%;height:100%}
+.nw-map{position:relative;overflow:hidden;height:100%;min-height:240px;border-radius:var(--nw-r);background:#2a3530;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab}
+.nw-tile{position:absolute;width:256px;height:256px;pointer-events:none;transition:opacity .2s;filter:saturate(.55) brightness(.92)}
+.nw-pin{position:absolute;transform:translate(-50%,-100%);background:none;border:0;padding:0;cursor:pointer;display:flex;flex-direction:column;align-items:center;z-index:1}
+.nw-pin i{width:18px;height:18px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:var(--nw-accent);border:2px solid var(--nw-bg);box-shadow:0 1px 4px #0006}
+.nw-pin-on i{background:#e8efe9;width:22px;height:22px}
+.nw-pin span{position:absolute;bottom:28px;white-space:nowrap;background:var(--nw-bg);color:var(--nw-ink);font-size:12px;padding:3px 8px;border-radius:8px;border:1px solid var(--nw-line)}
+.nw-map-zoom{position:absolute;right:10px;bottom:30px;display:grid;gap:6px;z-index:2}
+.nw-map-zoom button{width:40px;height:40px;border-radius:12px;border:1px solid var(--nw-line);background:var(--nw-bg);color:var(--nw-ink);font-size:20px;cursor:pointer}
+.nw-map-attr{position:absolute;left:0;bottom:0;font-size:10px;line-height:1.4;white-space:nowrap;padding:2px 8px;background:#1f2a24cc;color:var(--nw-dim);z-index:2;border-top-right-radius:6px}
 .nw-loading{height:100%;display:grid;place-items:center;color:var(--nw-dim)}
 .nw-crash{padding:24px;font:14px/1.5 var(--nw-font);color:#d9a49a;white-space:pre-wrap}
 .nw-canvas .tl-theme__dark{--color-background:#1f2a24;--color-low:#26332c;--color-text:#bcc5bf}
@@ -121,6 +130,138 @@ let askId = 0; const asks = new Map()
 addEventListener('message', e => { const d = e.data; if (e.source === parent && d && d.nwAnswer != null) { const p = asks.get(d.nwAnswer); if (p) { asks.delete(d.nwAnswer); d.error ? p.reject(Error(d.error)) : p.resolve(d.text) } } })
 export function ask(prompt, { system, image } = {}) {
   return new Promise((resolve, reject) => { const id = ++askId; asks.set(id, { resolve, reject }); post({ k: 'ask', id, prompt: String(prompt), system, image }) })
+}
+
+/* ---------- data from the web, through Nowhere (allowlisted sources, cached) ---------- */
+let getId = 0; const gets = new Map()
+addEventListener('message', e => {
+  const d = e.data; if (e.source !== parent || !d || d.nwGot == null) return
+  const p = gets.get(d.nwGot); if (!p) return; gets.delete(d.nwGot)
+  if (d.error) p.reject(Error(d.error)); else p.resolve(p.as === 'image' ? URL.createObjectURL(d.data) : d.data)
+})
+export function get(url, { as = 'json' } = {}) {
+  return new Promise((resolve, reject) => { const id = ++getId; gets.set(id, { resolve, reject, as }); post({ k: 'get', id, url: String(url), as }) })
+}
+export function useGet(url, { as = 'json' } = {}) {
+  const [s, setS] = useState({ data: null, error: null, loading: !!url })
+  const [n, setN] = useState(0)
+  useEffect(() => {
+    if (!url) { setS({ data: null, error: null, loading: false }); return }
+    let live = true; setS(x => ({ ...x, loading: true, error: null }))
+    get(url, { as }).then(data => live && setS({ data, error: null, loading: false }), error => live && setS({ data: null, error, loading: false }))
+    return () => { live = false }
+  }, [url, as, n])
+  return { ...s, reload: () => setN(x => x + 1) }
+}
+const imgCache = new Map()
+const remoteImage = src => { if (!imgCache.has(src)) imgCache.set(src, get(src, { as: 'image' }).catch(e => { imgCache.delete(src); throw e })); return imgCache.get(src) }
+export function Img({ src, alt = '', style, ...p }) {
+  const [u, setU] = useState(null)
+  useEffect(() => { let live = true; setU(null); if (src) remoteImage(src).then(x => live && setU(x), () => {}); return () => { live = false } }, [src])
+  return <img alt={alt} src={u || undefined} style={{ background: 'var(--nw-card)', opacity: u ? 1 : .4, ...style }} {...p} />
+}
+
+/* ---------- map: real OpenStreetMap tiles, pan / pinch / wheel, hold to drop ---------- */
+const TILE = 256
+const lon2x = (lon, z) => (lon + 180) / 360 * TILE * 2 ** z
+const lat2y = (lat, z) => { const r = lat * Math.PI / 180; return (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * TILE * 2 ** z }
+const x2lon = (x, z) => x / (TILE * 2 ** z) * 360 - 180
+const y2lat = (y, z) => { const n = Math.PI - 2 * Math.PI * y / (TILE * 2 ** z); return 180 / Math.PI * Math.atan(.5 * (Math.exp(n) - Math.exp(-n))) }
+function Tile({ z, x, y, left, top }) {
+  const n = 2 ** z, wx = ((x % n) + n) % n
+  const [u, setU] = useState(null)
+  useEffect(() => { let live = true; setU(null); remoteImage(`https://tile.openstreetmap.org/${z}/${wx}/${y}.png`).then(v => live && setU(v), () => {}); return () => { live = false } }, [z, wx, y])
+  return <img className="nw-tile" alt="" draggable={false} src={u || undefined} data-tile={z + '/' + wx + '/' + y} style={{ left, top, opacity: u ? 1 : 0 }} />
+}
+function Pin({ m, x, y, onMarker, onMarkerHold, active }) {
+  const h = useHold(onMarkerHold && (() => onMarkerHold(m)), { onPress: onMarker && (() => onMarker(m)) })
+  return <button type="button" className={cx('nw-pin', active && 'nw-pin-on')} style={{ left: x, top: y }} title={m.label || ''} aria-label={m.label || 'Marker'} data-marker={m.id ?? ''}
+    {...h}><i />{m.label && active && <span>{m.label}</span>}</button>
+}
+function MapView({ center = [40.7128, -74.006], zoom = 13, markers = [], active, onMove, onPress, onHold, onMarker, onMarkerHold, style, children }) {
+  const box = useRef(), g = useRef({ pts: new Map() }), moveT = useRef()
+  const [size, setSize] = useState({ w: 0, h: 0 })
+  const [view, setView] = useState({ lat: +center[0], lon: +center[1], z: zoom })
+  const key = (+center[0]).toFixed(5) + ',' + (+center[1]).toFixed(5) + ',' + zoom
+  useEffect(() => { setView({ lat: +center[0], lon: +center[1], z: zoom }) }, [key])
+  useEffect(() => { const ro = new ResizeObserver(([e]) => setSize({ w: e.contentRect.width, h: e.contentRect.height })); ro.observe(box.current); return () => ro.disconnect() }, [])
+  const cb = useRef({}); cb.current = { onMove, onPress, onHold, view, size }
+  const ox = lon2x(view.lon, view.z) - size.w / 2, oy = lat2y(view.lat, view.z) - size.h / 2
+  const toLL = (px, py, v = view, o = [ox, oy]) => ({ lat: y2lat(o[1] + py, v.z), lon: x2lon(o[0] + px, v.z) })
+  const commit = v => {
+    v.z = Math.max(2, Math.min(19, v.z)); v.lat = Math.max(-85, Math.min(85, v.lat))
+    setView(v)
+    clearTimeout(moveT.current)
+    moveT.current = setTimeout(() => {
+      const { w, h } = cb.current.size, X = lon2x(v.lon, v.z), Y = lat2y(v.lat, v.z)
+      cb.current.onMove && cb.current.onMove({ center: [v.lat, v.lon], zoom: v.z, bounds: { north: y2lat(Y - h / 2, v.z), south: y2lat(Y + h / 2, v.z), west: x2lon(X - w / 2, v.z), east: x2lon(X + w / 2, v.z) } })
+    }, 350)
+  }
+  const zoomAt = (dz, px, py) => {
+    const v = cb.current.view, { w, h } = cb.current.size, nz = Math.max(2, Math.min(19, v.z + dz)); if (nz === v.z) return
+    px = px ?? w / 2; py = py ?? h / 2
+    const o = [lon2x(v.lon, v.z) - w / 2, lat2y(v.lat, v.z) - h / 2], ll = toLL(px, py, v, o)
+    const X = lon2x(ll.lon, nz) - px + w / 2, Y = lat2y(ll.lat, nz) - py + h / 2
+    commit({ lat: y2lat(Y, nz), lon: x2lon(X, nz), z: nz })
+  }
+  const local = e => { const r = box.current.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top] }
+  const down = e => {
+    if (e.target.closest('.nw-map-ui')) return
+    const s = g.current, [x, y] = local(e)
+    s.pts.set(e.pointerId, { x, y }); s.moved = false; s.held = false
+    s.pin = e.target.closest('.nw-pin')
+    if (!s.pin) box.current.setPointerCapture(e.pointerId)
+    clearTimeout(s.t)
+    if (s.pts.size === 1 && s.pin) s.last = { x, y }
+    else if (s.pts.size === 1) { s.last = { x, y }; s.t = setTimeout(() => { s.held = true; navigator.vibrate?.(12); cb.current.onHold && cb.current.onHold(toLL(x, y)) }, 550) }
+    else { s.pinch = dist(s); s.pz = 0 }
+  }
+  const dist = s => { const [a, b] = [...s.pts.values()]; return Math.hypot(a.x - b.x, a.y - b.y) }
+  const move = e => {
+    const s = g.current; if (!s.pts.has(e.pointerId)) return
+    const [x, y] = local(e); s.pts.set(e.pointerId, { x, y })
+    if (s.pts.size === 1 && s.last) {
+      const dx = x - s.last.x, dy = y - s.last.y
+      if (!s.moved && Math.hypot(dx, dy) < 6) return
+      if (!s.moved && s.pin) { s.pin.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true })); try { box.current.setPointerCapture(e.pointerId) } catch {} }
+      s.moved = true; clearTimeout(s.t); s.last = { x, y }
+      const v = cb.current.view, X = lon2x(v.lon, v.z) - dx, Y = lat2y(v.lat, v.z) - dy
+      commit({ lat: y2lat(Y, v.z), lon: x2lon(X, v.z), z: v.z })
+    } else if (s.pts.size === 2) {
+      s.moved = true; clearTimeout(s.t)
+      const r = dist(s) / s.pinch
+      if (r > 1.5 && s.pz < 1) { s.pz++; s.pinch = dist(s); zoomAt(1) } else if (r < .67 && s.pz > -1) { s.pz--; s.pinch = dist(s); zoomAt(-1) }
+    }
+  }
+  const up = e => {
+    const s = g.current; if (!s.pts.has(e.pointerId)) return
+    clearTimeout(s.t); const [x, y] = local(e); s.pts.delete(e.pointerId)
+    if (s.moved) { const eat = ev => { ev.stopPropagation(); ev.preventDefault() }; box.current.addEventListener('click', eat, true); setTimeout(() => box.current && box.current.removeEventListener('click', eat, true), 0) }
+    if (s.pts.size === 0 && !s.moved && !s.held && !s.pin) {
+      const now = Date.now()
+      if (now - (s.tap || 0) < 300) { s.tap = 0; zoomAt(1, x, y) } else { s.tap = now; cb.current.onPress && cb.current.onPress(toLL(x, y)) }
+    }
+    if (s.pts.size < 2) s.last = s.pts.size ? [...s.pts.values()][0] : null
+  }
+  const wheelT = useRef(0)
+  const wheel = e => { e.preventDefault(); const t = Date.now(); if (t - wheelT.current < 250) return; wheelT.current = t; const [x, y] = local(e); zoomAt(e.deltaY < 0 ? 1 : -1, x, y) }
+  useEffect(() => { const el = box.current; el.addEventListener('wheel', wheel, { passive: false }); return () => el.removeEventListener('wheel', wheel) }, [])
+  const tiles = []
+  if (size.w) {
+    const n = 2 ** view.z
+    for (let ty = Math.floor(oy / TILE); ty <= Math.floor((oy + size.h) / TILE); ty++) {
+      if (ty < 0 || ty >= n) continue
+      for (let tx = Math.floor(ox / TILE); tx <= Math.floor((ox + size.w) / TILE); tx++) tiles.push(<Tile key={view.z + ':' + tx + ':' + ty} z={view.z} x={tx} y={ty} left={tx * TILE - ox} top={ty * TILE - oy} />)
+    }
+  }
+  return <div ref={box} className="nw-map" style={style} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onContextMenu={e => e.preventDefault()}
+    data-center={view.lat.toFixed(5) + ',' + view.lon.toFixed(5)} data-zoom={view.z}>
+    {tiles}
+    {size.w > 0 && markers.map((m, i) => <Pin key={m.id ?? i} m={m} x={lon2x(+m.lon, view.z) - ox} y={lat2y(+m.lat, view.z) - oy} onMarker={onMarker} onMarkerHold={onMarkerHold} active={active != null && (m.id ?? i) === active} />)}
+    {children}
+    <div className="nw-map-ui nw-map-zoom"><button type="button" aria-label="Zoom in" onClick={() => zoomAt(1)}>+</button><button type="button" aria-label="Zoom out" onClick={() => zoomAt(-1)}>−</button></div>
+    <div className="nw-map-ui nw-map-attr">© OpenStreetMap contributors</div>
+  </div>
 }
 
 /* ---------- layout ---------- */
@@ -299,3 +440,5 @@ class Boundary extends Component {
 export function __mount(el, App) {
   createRoot(el).render(<Boundary><App /><Toasts /></Boundary>)
 }
+
+export { MapView as Map }

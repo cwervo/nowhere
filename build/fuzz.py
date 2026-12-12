@@ -1,6 +1,7 @@
 """Fuzz Nowhere's pipeline: model reply -> normalize -> compile -> boot in the sandboxed frame -> random CRUD -> reload.
 Usage: python3 fuzz.py [base_url] [seeds] [actions]"""
-import asyncio, json, random, sys, time
+import asyncio, json, random, sys, time, os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from playwright.async_api import async_playwright
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else 'http://localhost:8123/'
@@ -46,6 +47,7 @@ GOOD_HTML = '```html\n<!DOCTYPE html><html><body><h1>Old school</h1></body></htm
 
 STRS = ['milk', 'Eggs', '', '   ', 'x' * 300, '<b>bold</b><script>alert(1)</script>', '"quotes" & \'apos\'', 'emoji 🥛🍞', '12.50', '-3', 'NaN', 'Ω≈ç√ 漢字', 'a\nb', '0', '$4,000.99']
 COUNT_STABLE = {'Todo list', 'Contacts', 'Expenses', 'Habits', 'Tally'}
+FUZZ_ROUTES = True
 
 async def mount(page, raw, name='t'):
     return await page.evaluate("""async ([raw, name]) => {
@@ -131,6 +133,16 @@ async def main():
         b = await p.chromium.launch(args=['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--enable-unsafe-swiftshader'])
         ctx = await b.new_context(viewport={'width': 390, 'height': 820}, has_touch=False)
         await ctx.add_init_script("try{localStorage.setItem('nowhere:cfg', JSON.stringify({engine:'demo'}))}catch(e){}")
+        if FUZZ_ROUTES:
+            sys.argv = sys.argv[:1]; import importlib.util as iu
+            spec = iu.spec_from_file_location('e2efx', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'e2e.py'))
+            src = open(spec.origin).read().split('# ---------------- helpers')[0]
+            fx = {}; exec(src, fx)
+            async def serve(route):
+                r = fx['fixture'](route.request.url)
+                if not r: return await route.fulfill(status=404, body='')
+                await route.fulfill(status=200, body=r[1], headers={'content-type': r[0], 'access-control-allow-origin': '*'})
+            await ctx.route(fx['HOSTS'], serve)
         page = await ctx.new_page()
         perrs = []; page.on('pageerror', lambda e: perrs.append(str(e)))
         await page.goto(BASE); await page.wait_for_function('window.__nwTest')

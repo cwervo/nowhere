@@ -27,6 +27,10 @@ button{cursor:pointer}
 @keyframes pulse{0%{transform:scale(1)}40%{transform:scale(.96)}100%{transform:scale(1)}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
+<script>
+// If anything breaks while Nowhere starts, say so on screen instead of showing a blank page.
+addEventListener('error', e => { try { if (e.filename && !/\/(index\.html)?$|examples\.js/.test(new URL(e.filename, location.href).pathname)) return; const d = document.getElementById('booterr') || document.body.appendChild(Object.assign(document.createElement('div'), {id: 'booterr'})); d.textContent = 'Nowhere hit an error while starting: ' + (e.message || e.error) + '. Try reloading.'; d.style.cssText = 'position:fixed;left:12px;right:12px;bottom:12px;z-index:99;background:#2e2522;color:#e6cbc4;padding:12px 14px;border-radius:14px;font:14px/1.4 ui-monospace,monospace' } catch {} });
+</script>
 </head>
 <body>
 
@@ -173,12 +177,13 @@ const ls = {
 const idb = (() => {
   let dbp;
   const open = () => dbp || (dbp = new Promise((res, rej) => {
-    const r = indexedDB.open('nowhere', 1);
-    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    const r = indexedDB.open('nowhere', 2);
+    r.onupgradeneeded = () => { for (const n of ['kv', 'cache']) if (!r.result.objectStoreNames.contains(n)) r.result.createObjectStore(n) };
     r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
   }));
-  const tx = async (mode, f) => { const db = await open(); return new Promise((res, rej) => { const q = f(db.transaction('kv', mode).objectStore('kv')); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error) }) };
-  return { get: k => tx('readonly', s => s.get(k)), set: (k, v) => tx('readwrite', s => s.put(v, k)) };
+  const tx = async (mode, f, store = 'kv') => { const db = await open(); return new Promise((res, rej) => { const q = f(db.transaction(store, mode).objectStore(store)); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error) }) };
+  return { get: k => tx('readonly', s => s.get(k)), set: (k, v) => tx('readwrite', s => s.put(v, k)),
+    cget: k => tx('readonly', s => s.get(k), 'cache'), cset: (k, v) => tx('readwrite', s => s.put(v, k), 'cache') };
 })();
 
 /* ---------- state ---------- */
@@ -193,8 +198,16 @@ const cfg = Object.assign({
   olText: 'qwen2.5-coder:7b',
   olVision: 'qwen2.5vl:7b'
 }, ls.get('cfg', {}));
-let saveT;
-const save = () => { ls.set('cur', cur); clearTimeout(saveT); saveT = setTimeout(() => idb.set('apps', apps).catch(() => ls.set('apps', apps)), 250) };
+// Writes go out right away, coalesced: at most one in flight, and one more if anything changed meanwhile.
+let writing = false, dirty = false;
+async function flush(){
+  if (writing) { dirty = true; return }
+  writing = true;
+  try { do { dirty = false; await idb.set('apps', apps).catch(() => ls.set('apps', apps)) } while (dirty) } finally { writing = false }
+}
+const save = () => { ls.set('cur', cur); flush() };
+addEventListener('pagehide', () => { dirty = false; writing = false; idb.set('apps', apps).catch(() => {}) });
+document.addEventListener('visibilitychange', () => { if (document.hidden) flush() });
 const app = id => apps.find(a => a.id === id);
 
 /* ---------- the midnight rule ----------
@@ -251,7 +264,7 @@ function hold(el, fn, ms = 480){
 }
 
 const holds = {
-  about(){ sheet('Nowhere', `<p>A tiny app maker that runs a language model on your own device. Every app is one React file built on a small kit: lists, sheets, a camera, a tldraw canvas and press-and-hold everywhere. Nothing leaves this browser.</p><p>Hold any control for its second meaning. Inside an app, hold for a full second on anything to change just that part.</p>`, [{label: 'Got it', kind: 'pri'}]) },
+  about(){ sheet('Nowhere', `<p>A tiny app maker that runs a language model on your own device. Every app is one React file built on a small kit: lists, sheets, a camera, a map, a tldraw canvas and press-and-hold everywhere. Apps run sealed off; the only outside data they can load is from Wikipedia, Archive.org, OpenStreetMap and Open-Meteo, through Nowhere, which caches it.</p><p>Hold any control for its second meaning. Inside an app, hold for a full second on anything to change just that part.</p>`, [{label: 'Got it', kind: 'pri'}]) },
   rule(){ sheet('The midnight rule', `<p>Every app vanishes at the first midnight after you make it, unless you keep it. Keeping lasts until the next midnight, so a favorite needs keeping once a day. Its data goes with it.</p><p>Anything made or kept during the 11 pm hour gets a pass until the midnight after.</p>`, [
     {label: 'Keep every app for today', kind: 'pri', fn: () => { apps.forEach(a => a.keptAt = Date.now()); save(); renderShelf(); toast('Everything kept until midnight.') }},
     {label: 'Close'}]) },
@@ -472,6 +485,7 @@ addEventListener('message', e => {
   else if (d.k === 'save' && a) { a.state = a.state || {}; a.state[d.key] = d.value; save() }
   else if (d.k === 'ask') answer(d);
   else if (d.k === 'cam') d.on ? camOn(d.facing) : camOff();
+  else if (d.k === 'get') fetchFor(d);
   else if (d.k === 'down') { const r = frame.getBoundingClientRect(); ring.style.left = r.left + d.x + 'px'; ring.style.top = r.top + d.y + 'px'; ring.style.setProperty('--d', HOLD_MS + 'ms'); ring.classList.remove('on'); clearTimeout(ring.t); ring.t = setTimeout(() => ring.classList.add('on'), 250) }
   else if (d.k === 'up') { clearTimeout(ring.t); ring.classList.remove('on') }
   else if (d.k === 'hold') {
@@ -483,6 +497,45 @@ addEventListener('message', e => {
       {label: 'Cancel'}]);
   }
 });
+
+/* ---------- web data for apps: allowlisted sources, cached (and served stale when offline) ---------- */
+const SOURCES = [
+  [/^https:\/\/([a-z-]+\.)?(m\.)?(wikipedia|wikimedia|wikidata)\.org\//, 'Wikipedia'],
+  [/^https:\/\/upload\.wikimedia\.org\//, 'Wikimedia'],
+  [/^https:\/\/([a-z0-9-]+\.)*archive\.org\//, 'Archive.org'],
+  [/^https:\/\/tile\.openstreetmap\.org\//, 'OpenStreetMap'],
+  [/^https:\/\/nominatim\.openstreetmap\.org\//, 'OpenStreetMap'],
+  [/^https:\/\/api\.open-meteo\.com\//, 'Open-Meteo']
+];
+const inflight = new Map();
+let nominatimAt = 0;
+window.__nwNet = {hits: 0, misses: 0, stale: 0, blocked: 0, urls: []};
+async function webGet(url, as){
+  if (!SOURCES.some(([r]) => r.test(url))) { __nwNet.blocked++; throw Error('Nowhere apps can only load data from Wikipedia, Archive.org, OpenStreetMap and Open-Meteo, not ' + (url.match(/^\w+:\/\/([^/]+)/) || [, url])[1] + '.') }
+  if (/wikipedia\.org\/w\/api\.php/.test(url) && !/[?&]origin=/.test(url)) url += (url.includes('?') ? '&' : '?') + 'origin=*';
+  const key = as + ' ' + url, ttl = /tile\.openstreetmap|services\/img|upload\.wikimedia/.test(url) ? 7 * 864e5 : 6 * 36e5;
+  let cached; try { cached = await idb.cget(key) } catch {}
+  if (cached && Date.now() - cached.at < ttl) { __nwNet.hits++; return cached.v }
+  if (inflight.has(key)) return inflight.get(key);
+  const p = (async () => {
+    try {
+      if (/nominatim/.test(url)) { const wait = nominatimAt + 1100 - Date.now(); nominatimAt = Date.now() + Math.max(0, wait); if (wait > 0) await new Promise(r => setTimeout(r, wait)) }
+      __nwNet.misses++; __nwNet.urls.push(url);
+      const r = await fetch(url, {headers: as === 'json' ? {Accept: 'application/json'} : {}});
+      if (!r.ok) throw Error(`${new URL(url).host} answered ${r.status}`);
+      const v = as === 'json' ? await r.json() : as === 'image' ? await r.blob() : await r.text();
+      idb.cset(key, {v, at: Date.now()}).catch(() => {});
+      return v;
+    } catch (e) { if (cached) { __nwNet.stale++; return cached.v } throw e.message === 'Failed to fetch' ? Error(`Couldn’t reach ${new URL(url).host}. Are you offline?`) : e }
+    finally { inflight.delete(key) }
+  })();
+  inflight.set(key, p); return p;
+}
+async function fetchFor(d){
+  const w = $('#frame').contentWindow;
+  try { const data = await webGet(d.url, d.as || 'json'); w?.postMessage({nwGot: d.id, as: d.as, data}, '*') }
+  catch (e) { w?.postMessage({nwGot: d.id, error: e.message || String(e)}, '*') }
+}
 
 /* ---------- camera for apps: the sandbox can't open it, so Nowhere films and streams frames in ---------- */
 let cam = null;
@@ -563,7 +616,7 @@ addEventListener('keydown', e => {
 const SYS = `You are Nowhere, an app maker running on the user's own device. You write ONE React component file.
 
 Reply with a single \`\`\`jsx code block and nothing else. The file must \`export default function App()\`.
-Import ONLY from 'react', 'nowhere' and 'tldraw'. No other packages, no CSS files, no fetch, no localStorage, no alert().
+Import ONLY from 'react', 'nowhere' and 'tldraw'. No other packages, no CSS files, no fetch() (use get), no localStorage, no alert().
 
 The 'nowhere' kit (mobile-first, press-and-hold built in):
 - Screen({title, actions, footer, pad=true}) full-height page with a header
@@ -578,9 +631,21 @@ The 'nowhere' kit (mobile-first, press-and-hold built in):
 - useSaved(key, initial) -> [value, setValue]: like useState but kept by Nowhere. Use it for ALL user data.
 - useHold(onHold, {onPress}) -> props to spread on any element
 - useInterval(fn, ms|null), useNow(ms) -> Date, toast(message), ask(prompt) -> Promise<string> (asks the local model)
+- Map({center:[lat,lon], zoom, markers:[{id, lat, lon, label}], active, onMarker(m), onMarkerHold(m), onPress({lat,lon}), onHold({lat,lon}), onMove({center, zoom, bounds})}) a real OpenStreetMap map: drag, pinch, wheel, +/- buttons. Give it a height (style={{height: 360}} or flex: 1).
+- get(url, {as:'json'|'text'|'image'}) -> Promise; useGet(url) -> {data, error, loading, reload} (pass null to skip); Img({src}) shows a remote image.
+
+Web data works ONLY from these sources (Nowhere caches them). Always encodeURIComponent() values:
+- Wikipedia summary: https://en.wikipedia.org/api/rest_v1/page/summary/{Title} -> {title, extract, thumbnail?.source, coordinates?.lat/lon}
+- Wikipedia search: https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={q}&srlimit=20&format=json -> query.search[] {title, snippet (HTML), pageid}
+- Wikipedia nearby: https://en.wikipedia.org/w/api.php?action=query&list=geosearch&gscoord={lat}|{lon}&gsradius=10000&gslimit=30&format=json -> query.geosearch[] {pageid, title, lat, lon, dist}
+- Archive.org search: https://archive.org/advancedsearch.php?q={q}&fl[]=identifier&fl[]=title&fl[]=year&fl[]=mediatype&rows=30&output=json -> response.docs[] {identifier, title, year, mediatype}
+- Archive.org item: https://archive.org/metadata/{identifier} -> metadata {title, description, date, creator}; thumbnail https://archive.org/services/img/{identifier}; link https://archive.org/details/{identifier}
+- Place search: https://nominatim.openstreetmap.org/search?q={q}&format=json&limit=5 -> [{display_name, lat, lon}] (lat/lon are strings)
+- Weather: https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,weather_code
 
 Rules:
-- Anything visual, spatial or board-like (drawing, diagrams, maps, mood boards, planning) uses Canvas. Everything else is Screen + kit parts.
+- Places, locations and geography use Map. Drawing, diagrams, mood boards and freeform planning use Canvas. Everything else is Screen + kit parts.
+- Show loading and error states for web data (Muted text is enough). Strip HTML from Wikipedia snippets.
 - Records get ids from crypto.randomUUID(). Create, edit and delete must all work: tap to open or toggle, hold to edit or delete, edit in a Sheet.
 - In tldraw, shape text is props.richText: toRichText('text') (import { toRichText } from 'tldraw').
 - Use the kit's look. Inline styles only when needed; colors from var(--nw-accent), var(--nw-dim), var(--nw-card), var(--nw-line).
@@ -735,6 +800,12 @@ function glow(p){
   document.querySelector('meta[name=theme-color]').content = c;
 }
 const warm = {state: 'idle', p: 0, promise: null, err: null};
+// On phones, a first download (about 1 GB) waits for a tap; a model already on the device loads right away.
+async function wlCached(model){ try { const c = await caches.open('webllm/model'); return (await c.keys()).some(r => r.url.includes(model)) } catch { return false } }
+async function autoWarm(){
+  if (cfg.engine === 'webllm' && coarse && !(await wlCached(cfg.wlText))) { warm.state = 'tap'; paintEngine(); return }
+  warmup();
+}
 function warmup(){
   if (warm.promise) return warm.promise;
   const e = engines[cfg.engine];
@@ -746,7 +817,7 @@ function warmup(){
           err => { warm.state = 'error'; warm.err = err; paintEngine() });
   return warm.promise;
 }
-function rewarm(){ warm.promise = null; glow(0); warmup() }
+function rewarm(){ warm.promise = null; glow(0); autoWarm() }
 
 async function generate(user, imgs){
   let raw = '';
@@ -763,6 +834,7 @@ async function run(fresh, instruction, focus){
   const user = base
     ? `Here is the current app:\n${baseSrc}\n` + (focus ? `The user pressed and held this element:\n\`\`\`html\n${focus}\n\`\`\`\nChange that element as follows: ` : 'Change the app as follows: ') + (text || 'Make it match the attached screenshot(s).') + '\nReturn the complete updated file' + (base.code ? '.' : ', rewritten as a React app on the nowhere kit.')
     : 'Make this app: ' + (text || 'the app in the screenshot(s).') + (imgs.length ? `\nThe ${imgs.length} attached screenshot(s) show what it should look like and do. Recreate the layout, content and behavior with the kit.` : '');
+  if (warm.state === 'tap' || warm.state === 'idle') warmup();
   busy = new AbortController();
   $('#gen').classList.add('on'); $('#make').disabled = true; $('#gcode').textContent = ''; status(warm.state === 'loading' ? `Waiting for ${shortModel()} to load…` : 'Starting…');
   let target = base, pushed = false;
@@ -800,13 +872,18 @@ function paintEngine(){
   const e = $('#eng'), s = warm.state;
   e.querySelector('span').textContent = s === 'loading' ? `${shortModel()} ${Math.round(warm.p * 100)}%` : shortModel();
   e.className = 'chip ' + (s === 'ready' ? 'ok' : s === 'error' ? 'warn' : s === 'loading' ? 'load' : '');
-  $('#warmline').textContent = s === 'loading' ? `Loading ${shortModel()} in the background. Start typing.` : s === 'error' ? warm.err.message : s === 'ready' ? `${shortModel()} is ready.` : '';
+  $('#warmline').textContent = s === 'loading' ? `Loading ${shortModel()} in the background. Start typing.` : s === 'error' ? warm.err.message : s === 'ready' ? `${shortModel()} is ready.` : s === 'tap' ? `Tap the engine button to download ${shortModel()} (${dlSize()}), or just Make and it downloads then.` : '';
 }
+const dlSize = () => /1\.5B/.test(cfg.wlText) ? 'about 1 GB' : /3B/.test(cfg.wlText) ? 'about 2 GB' : 'about 5 GB';
 function setEngine(k){ cfg.engine = k; ls.set('cfg', cfg); rewarm() }
 function engineSheet(){
   const avail = {chrome: 'LanguageModel' in self, webllm: !!navigator.gpu, ollama: true, demo: true};
   const opts = Object.entries(engines).map(([k, v]) => `<label class="opt"><input type="radio" name="en" value="${k}" ${cfg.engine === k ? 'checked' : ''} style="width:auto;margin-top:5px"><span>${esc(v.label)}${avail[k] ? '' : ' (not detected here)'}<small>${esc(v.note)}</small></span></label>`).join('');
   const wlModels = ['Qwen2.5-Coder-7B-Instruct-q4f16_1-MLC', 'Qwen2.5-Coder-3B-Instruct-q4f16_1-MLC', 'Qwen2.5-Coder-1.5B-Instruct-q4f16_1-MLC', 'Llama-3.1-8B-Instruct-q4f16_1-MLC'];
+  if (warm.state === 'tap') return sheet('Download the model?', `<p>${esc(shortModel())} runs on this phone after a one-time download (${dlSize()}). Best on Wi-Fi. Until then, the demo engine works with no download.</p>`, [
+    {label: 'Download and load it', kind: 'pri', fn: () => warmup()},
+    {label: 'Use the demo engine for now', fn: () => setEngine('demo')},
+    {label: 'Other engines', fn: () => { warm.state = 'idle'; engineSheet(); warm.state = 'tap' }}]);
   sheet('Engine', `${warm.state === 'error' ? `<p>Last load failed: ${esc(warm.err.message)}</p>` : ''}<p>Where the model runs. Everything stays on your device.</p>${opts}
     <label for="wt">WebLLM model</label><input id="wt" list="wlm" value="${esc(cfg.wlText)}"><datalist id="wlm">${wlModels.map(m => `<option value="${m}">`).join('')}</datalist>
     <label for="wv">WebLLM screenshot model</label><input id="wv" value="${esc(cfg.wlVision)}">
@@ -835,7 +912,7 @@ $('#mark').onclick = holds.about;
 const shared = new URLSearchParams(location.search).get('text');
 if (shared) { P.value = shared; history.replaceState(null, '', location.pathname) }
 glow(0); paintEngine(); grow();
-setTimeout(warmup, 1000);
+setTimeout(autoWarm, 1000);
 setTimeout(() => { loadRuntime().catch(() => {}); loadSucrase().catch(() => {}) }, 400);
 
 (async () => {
@@ -850,7 +927,7 @@ setTimeout(() => { loadRuntime().catch(() => {}); loadSucrase().catch(() => {}) 
 
 // Hooks for the fuzz suite.
 window.__nwErrors = [];
-window.__nwTest = {normalize, compile, loadRuntime, loadSucrase, mountApp, open, mk, app: id => app(id), apps: () => apps, glow, warm, engines, run: (t, fresh = true) => { P.value = t; return run(fresh) }, isBusy: () => !!busy, setEngine};
+window.__nwTest = {webGet, normalize, compile, loadRuntime, loadSucrase, mountApp, open, mk, app: id => app(id), apps: () => apps, glow, warm, engines, run: (t, fresh = true) => { P.value = t; return run(fresh) }, isBusy: () => !!busy, setEngine};
 
 if ('serviceWorker' in navigator && !inFrame && location.protocol !== 'file:') { try { navigator.serviceWorker.register('sw.js').catch(() => {}) } catch {} }
 }
