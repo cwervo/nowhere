@@ -1,0 +1,859 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Nowhere</title>
+<meta name="claude:search" content="Nowhere is a pocket app maker: type what you want or drop in screenshots and an on-device language model writes a small React app, built on a kit with a tldraw canvas, camera, lists and press-and-hold gestures, that runs right on the page. Hold anything, including parts of the generated app, to change it. Unsaved apps vanish at midnight unless kept each day. A plain gray screen that slowly takes on a dim color while the model loads, like a tiny local vibe-coding studio.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#3d3d3d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+/* Plain gray at launch; drifts to a random dim color as the model loads (see glow()). */
+@font-face{font-family:"IBM Plex Mono";font-weight:400;font-display:swap;src:url(plex-mono-400.woff2) format("woff2")}
+@font-face{font-family:"IBM Plex Mono";font-weight:600;font-display:swap;src:url(plex-mono-600.woff2) format("woff2")}
+/* Soft gray type on dim green, easy on the eyes. Starts plain gray; settles into green as the model loads (glow()). */
+:root{color-scheme:dark;--font:"IBM Plex Mono",ui-monospace,Menlo,monospace;--bg:hsl(0 0% 24%);--ink:#bcc5bf;--hi:#d3dbd5;--dim:#86928b;--s1:rgba(255,255,255,.045);--s2:rgba(255,255,255,.08);--line:rgba(205,220,210,.13);--sun:#d9a49a;--ok:#a9c9a4;--panel:#1a231e}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body{margin:0;background-color:var(--bg);transition:background-color 2.5s linear;color:var(--ink);font:15px/1.55 var(--font);overflow:hidden;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+button,textarea,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.held{animation:pulse .5s ease}
+@keyframes pulse{0%{transform:scale(1)}40%{transform:scale(.96)}100%{transform:scale(1)}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+#app{height:100dvh;display:grid;grid-template-rows:auto minmax(0,1fr) auto auto;max-width:920px;margin:0 auto;padding:env(safe-area-inset-top) max(12px,env(safe-area-inset-right)) env(safe-area-inset-bottom) max(12px,env(safe-area-inset-left))}
+header{display:flex;align-items:center;gap:8px;padding:10px 2px}
+#mark{font:600 17px/1 var(--font);color:var(--hi);background:none;border:0;padding:6px 0}
+.gap{flex:1}
+#appname,#close{display:none}
+body.open #mark{display:none}
+body.open #appname{display:inline-flex;max-width:38vw;overflow:hidden;text-overflow:ellipsis;color:var(--hi);font-weight:600}
+body.open #close{display:inline-flex;width:36px;padding:0;justify-content:center;font-size:18px}
+.chip{border:1px solid var(--line);background:var(--s1);border-radius:999px;padding:0 12px;height:36px;font-size:13px;display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.chip b{width:8px;height:8px;border-radius:50%;background:var(--dim);flex:none}
+.chip.ok b{background:var(--ok)}.chip.warn b{background:var(--sun)}
+.chip.load b{background:var(--ink);animation:blink 1.2s ease-in-out infinite}
+@keyframes blink{50%{opacity:.25}}
+</style>
+<div id="app">
+<header>
+  <button id="mark" data-hold="about">Nowhere</button>
+  <button class="chip" id="appname" data-hold="current"></button>
+  <button class="chip" id="close" data-hold="current" aria-label="Close app">×</button>
+  <span class="gap"></span>
+  <button id="clock" class="chip" data-hold="rule" aria-label="Time until midnight"></button>
+  <button id="eng" class="chip" data-hold="engine"><b></b><span>Engine</span></button>
+</header>
+
+<style>
+#stage{position:relative;border-radius:22px;overflow:hidden;background:var(--s1);border:1px solid var(--line)}
+#frame{position:absolute;inset:0;width:100%;height:100%;border:0;background:#1f2a24;display:none}
+#stage.has #frame{display:block}
+#empty{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px}
+#stage.has #empty{display:none}
+#empty h1{font:600 clamp(22px,5.4vw,32px)/1.25 var(--font);color:var(--hi);margin:0 0 14px}
+#empty p{color:var(--dim);max-width:34ch;margin:0 auto}
+#warmline{margin-top:18px;font-size:14px;color:var(--dim);min-height:1.5em}
+#gen{position:absolute;inset:0;display:none;flex-direction:column;background:rgba(0,0,0,.55);backdrop-filter:blur(8px);padding:18px;gap:10px;z-index:3}
+#gen.on{display:flex}
+#gstat{font-size:14px;color:var(--ink)}
+#gcode{flex:1;overflow:hidden;font:12px/1.5 var(--font);color:var(--dim);white-space:pre-wrap;word-break:break-all;display:flex;flex-direction:column;justify-content:flex-end;mask-image:linear-gradient(transparent,#000 40%)}
+#gstop{align-self:flex-start}
+#ring{position:fixed;width:64px;height:64px;margin:-32px 0 0 -32px;border-radius:50%;border:3px solid var(--sun);pointer-events:none;opacity:0;transform:scale(.3);z-index:30}
+#ring.on{opacity:1;transform:scale(1);transition:transform var(--d,1s) linear,opacity .15s}
+#crash{position:absolute;left:10px;right:10px;bottom:10px;display:none;gap:10px;align-items:center;background:#2e2522;color:#e6cbc4;border-radius:14px;padding:10px 12px;z-index:2;font-size:14px}
+#crash.on{display:flex}
+#crash span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#crash button{flex:none;height:36px;border-radius:999px;border:0;background:var(--ink);color:var(--panel);font-weight:600;padding:0 14px}
+</style>
+<main id="stage" data-hold="stage">
+  <iframe id="frame" title="Your app" sandbox="allow-scripts allow-forms allow-pointer-lock" allow="camera; microphone; fullscreen; clipboard-write; autoplay"></iframe>
+  <div id="crash" data-hold="crash"><span></span><button id="fixit" type="button">Fix it</button></div>
+  <div id="empty">
+    <div>
+      <h1>What should exist<br>until midnight?</h1>
+      <p>Type an app into being, or add a screenshot. Press and hold anything. Unkept apps go nowhere at 12.</p>
+      <div id="warmline"></div>
+    </div>
+  </div>
+  <div id="gen" aria-live="polite">
+    <div id="gstat">Starting…</div>
+    <div id="gcode"></div>
+    <button id="gstop" class="chip">Stop</button>
+  </div>
+</main>
+<div id="ring"></div>
+
+<style>
+#shelf{display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x mandatory;padding:12px 2px 4px;scrollbar-width:none}
+#shelf::-webkit-scrollbar{display:none}
+#shelf:empty{display:none}
+.card{flex:none;scroll-snap-align:start;width:148px;text-align:left;background:var(--s1);border:1px solid var(--line);border-radius:16px;padding:10px 12px;display:grid;gap:2px}
+.card.cur{border-color:var(--dim)}
+.card strong{font-weight:600;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card span{font-size:13px;color:var(--dim)}
+.card.kept span{color:var(--ok)}
+.card.soon span{color:var(--sun)}
+</style>
+<nav id="shelf" aria-label="Your apps"></nav>
+
+<style>
+#composer{padding:10px 0 12px;display:grid;gap:8px}
+#thumbs{display:flex;gap:8px;overflow-x:auto}
+#thumbs:empty{display:none}
+.thumb{flex:none;width:58px;height:58px;border-radius:12px;border:1px solid var(--line);background:center/cover var(--s2);padding:0}
+#row{display:flex;gap:8px;align-items:flex-end;background:var(--s1);border:1px solid var(--line);border-radius:22px;padding:6px}
+#row:focus-within{border-color:rgba(255,255,255,.35)}
+#prompt{flex:1;resize:none;border:0;background:none;outline:none;font-size:16px;color:var(--hi);padding:9px 8px;max-height:30vh;user-select:text;-webkit-user-select:text;caret-color:var(--ok)}
+#prompt::placeholder{color:var(--dim)}
+.ib{flex:none;width:44px;height:44px;border-radius:50%;border:0;background:var(--s2);display:grid;place-items:center}
+#make{background:var(--ink);color:var(--panel);font-weight:600;width:auto;padding:0 18px;border-radius:999px}
+#make:disabled{opacity:.5}
+#file{display:none}
+</style>
+<form id="composer" autocomplete="off">
+  <div id="thumbs"></div>
+  <div id="row">
+    <label class="ib" for="file" data-hold="attach" aria-label="Add screenshots">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="m4 17 5-5 4 4 3-3 4 4"/></svg>
+    </label>
+    <input id="file" type="file" accept="image/*" multiple>
+    <textarea id="prompt" rows="1" autofocus enterkeyhint="send" placeholder="A grocery list I can share…" data-hold="ideas" aria-label="Describe an app"></textarea>
+    <button id="make" class="ib" type="submit" data-hold="make">Make</button>
+  </div>
+</form>
+</div>
+
+<style>
+#scrim{position:fixed;inset:0;background:rgba(0,0,0,.5);opacity:0;pointer-events:none;transition:opacity .2s;z-index:40}
+#scrim.on{opacity:1;pointer-events:auto}
+#sheet{position:fixed;left:50%;bottom:0;width:min(560px,100%);transform:translate(-50%,105%);transition:transform .25s ease;background:var(--panel);border:1px solid var(--line);border-bottom:0;border-radius:24px 24px 0 0;padding:10px 18px calc(18px + env(safe-area-inset-bottom));z-index:41;max-height:86dvh;overflow:auto}
+#sheet.on{transform:translate(-50%,0)}
+#sheet::before{content:"";display:block;width:40px;height:4px;border-radius:4px;background:var(--line);margin:0 auto 12px}
+#sheet h2{font:600 18px/1.3 var(--font);color:var(--hi);margin:0 0 6px}
+#sheet p{color:var(--dim);margin:0 0 12px;font-size:15px}
+#sheet .acts{display:grid;gap:8px;margin-top:10px}
+#sheet .act{min-height:48px;border-radius:14px;border:1px solid var(--line);background:var(--s1);text-align:left;padding:10px 14px}
+#sheet .act.pri{background:var(--ink);color:var(--panel);border-color:var(--ink);font-weight:600}
+#sheet .act.bad{color:var(--sun)}
+#sheet label{display:block;font-size:14px;color:var(--dim);margin:10px 0 4px}
+#sheet input,#sheet textarea,#sheet select{width:100%;font-size:16px;background:rgba(0,0,0,.25);border:1px solid var(--line);border-radius:12px;padding:10px 12px;user-select:text;-webkit-user-select:text}
+#sheet pre{font:12px/1.45 var(--font);background:rgba(0,0,0,.25);border-radius:12px;padding:10px;max-height:160px;overflow:auto;white-space:pre-wrap;word-break:break-all;color:var(--dim)}
+#sheet img{max-width:100%;border-radius:12px}
+.opt{display:flex;gap:10px;align-items:flex-start;margin:6px 0}
+.opt small{display:block;color:var(--dim)}
+#toast{position:fixed;left:50%;top:calc(14px + env(safe-area-inset-top));transform:translate(-50%,-160%);background:var(--ink);color:var(--panel);padding:10px 16px;border-radius:999px;font-size:14px;font-weight:500;transition:transform .25s;z-index:50;max-width:90vw;text-align:center}
+#toast.on{transform:translate(-50%,0)}
+</style>
+<div id="scrim"></div>
+<div id="sheet" role="dialog" aria-modal="true"></div>
+<div id="toast" role="status"></div>
+
+<script src="examples.js"></script>
+<script>
+{
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ls = {
+  get(k, d){ try { const v = localStorage.getItem('nowhere:' + k); return v ? JSON.parse(v) : d } catch { return d } },
+  set(k, v){ try { localStorage.setItem('nowhere:' + k, JSON.stringify(v)) } catch {} }
+};
+
+/* ---------- storage: IndexedDB (room for photos and canvases), localStorage as fallback ---------- */
+const idb = (() => {
+  let dbp;
+  const open = () => dbp || (dbp = new Promise((res, rej) => {
+    const r = indexedDB.open('nowhere', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  }));
+  const tx = async (mode, f) => { const db = await open(); return new Promise((res, rej) => { const q = f(db.transaction('kv', mode).objectStore('kv')); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error) }) };
+  return { get: k => tx('readonly', s => s.get(k)), set: (k, v) => tx('readwrite', s => s.put(v, k)) };
+})();
+
+/* ---------- state ---------- */
+let apps = [], cur = ls.get('cur', null), shots = [], busy = null;
+const inFrame = (() => { try { return window.top !== window } catch { return true } })();
+const coarse = matchMedia('(pointer:coarse)').matches;
+const cfg = Object.assign({
+  engine: !inFrame && navigator.gpu ? 'webllm' : ('LanguageModel' in self ? 'chrome' : 'demo'),
+  wlText: coarse ? 'Qwen2.5-Coder-1.5B-Instruct-q4f16_1-MLC' : 'Qwen2.5-Coder-7B-Instruct-q4f16_1-MLC',
+  wlVision: 'Phi-3.5-vision-instruct-q4f16_1-MLC',
+  olUrl: 'http://localhost:11434',
+  olText: 'qwen2.5-coder:7b',
+  olVision: 'qwen2.5vl:7b'
+}, ls.get('cfg', {}));
+let saveT;
+const save = () => { ls.set('cur', cur); clearTimeout(saveT); saveT = setTimeout(() => idb.set('apps', apps).catch(() => ls.set('apps', apps)), 250) };
+const app = id => apps.find(a => a.id === id);
+
+/* ---------- the midnight rule ----------
+   An app lives until the first midnight after it was made or last kept.
+   Made or kept during the 11pm hour? It gets one extra midnight. */
+function expiry(a){
+  const t = new Date(a.keptAt || a.created);
+  return new Date(t.getFullYear(), t.getMonth(), t.getDate() + (t.getHours() === 23 ? 2 : 1)).getTime();
+}
+const keptToday = a => a.keptAt && new Date(a.keptAt).toDateString() === new Date().toDateString();
+function dur(ms){ const m = Math.max(0, Math.round(ms / 60000)), h = Math.floor(m / 60); return h ? `${h}h ${m % 60}m` : `${m}m` }
+function sweep(){
+  const now = Date.now(), gone = apps.filter(a => now >= expiry(a));
+  if (!gone.length) return;
+  apps = apps.filter(a => now < expiry(a));
+  if (cur && !app(cur)) { cur = null; show(null) }
+  save(); renderShelf();
+  toast(gone.length === 1 ? `“${gone[0].name}” went nowhere.` : `${gone.length} apps went nowhere.`);
+}
+
+/* ---------- UI helpers ---------- */
+let tt;
+function toast(msg){ const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(tt); tt = setTimeout(() => t.classList.remove('on'), 2600) }
+function sheet(title, body, acts = []){
+  const s = $('#sheet');
+  s.innerHTML = `<h2>${esc(title)}</h2>${body || ''}<div class="acts"></div>`;
+  const box = s.querySelector('.acts');
+  for (const a of acts) {
+    const b = document.createElement('button');
+    b.className = 'act ' + (a.kind || ''); b.textContent = a.label; b.type = 'button';
+    const go = () => { if (!a.stay) close(); a.fn && a.fn(s) };
+    b.onclick = go; hold(b, go);
+    box.append(b);
+  }
+  s.classList.add('on'); $('#scrim').classList.add('on');
+  const f = s.querySelector('input:not([type=radio]),textarea'); if (f) setTimeout(() => f.focus(), 250);
+}
+function close(){ $('#sheet').classList.remove('on'); $('#scrim').classList.remove('on') }
+$('#scrim').onclick = close;
+addEventListener('keydown', e => { if (e.key === 'Escape') close() });
+
+/* ---------- press-and-hold, everywhere ---------- */
+function hold(el, fn, ms = 480){
+  let t, x, y, fired = false;
+  const clear = () => clearTimeout(t);
+  el.addEventListener('pointerdown', e => {
+    fired = false; x = e.clientX; y = e.clientY; clear();
+    t = setTimeout(() => { fired = true; el.classList.remove('held'); void el.offsetWidth; el.classList.add('held'); navigator.vibrate?.(12); fn(e) }, ms);
+  });
+  el.addEventListener('pointermove', e => { if (Math.hypot(e.clientX - x, e.clientY - y) > 10) clear() });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(n => el.addEventListener(n, clear));
+  el.addEventListener('click', e => { if (fired) { e.preventDefault(); e.stopImmediatePropagation(); fired = false } }, true);
+  el.addEventListener('contextmenu', e => { e.preventDefault(); if (!fired) { clear(); fired = true; fn(e) } });
+}
+
+const holds = {
+  about(){ sheet('Nowhere', `<p>A tiny app maker that runs a language model on your own device. Every app is one React file built on a small kit: lists, sheets, a camera, a tldraw canvas and press-and-hold everywhere. Nothing leaves this browser.</p><p>Hold any control for its second meaning. Inside an app, hold for a full second on anything to change just that part.</p>`, [{label: 'Got it', kind: 'pri'}]) },
+  rule(){ sheet('The midnight rule', `<p>Every app vanishes at the first midnight after you make it, unless you keep it. Keeping lasts until the next midnight, so a favorite needs keeping once a day. Its data goes with it.</p><p>Anything made or kept during the 11 pm hour gets a pass until the midnight after.</p>`, [
+    {label: 'Keep every app for today', kind: 'pri', fn: () => { apps.forEach(a => a.keptAt = Date.now()); save(); renderShelf(); toast('Everything kept until midnight.') }},
+    {label: 'Close'}]) },
+  engine: () => engineSheet(),
+  stage(){ if (!cur) holds.ideas() },
+  current(){ cur && appMenu(cur) },
+  crash(){ if (lastCrash) sheet('What went wrong', `<pre>${esc(lastCrash)}</pre>`, [{label: 'Fix it', kind: 'pri', fn: fixCrash}, {label: 'Undo last change', fn: () => undo(cur)}, {label: 'Close'}]) },
+  attach(){ sheet('Screenshots', `<p>Add screenshots of an app, a sketch on paper or a UI you like; the model recreates it. You can also paste an image or drop it onto the page.</p>`, [
+    {label: 'Choose images', kind: 'pri', fn: () => $('#file').click()},
+    ...(shots.length ? [{label: 'Clear all screenshots', kind: 'bad', fn: () => { shots = []; renderThumbs() }}] : []),
+    {label: 'Close'}]) },
+  ideas(){
+    const ideas = ['A grocery list, hold an item to edit it', 'Notes I can search', 'A camera that keeps my last 24 photos', 'A mood board', 'Track what I spend this week', 'A 25 minute focus timer', 'People I met today with their numbers'];
+    sheet('Ideas', '<p>Pick one to start from.</p>', ideas.map(t => ({label: t, fn: () => { $('#prompt').value = t; grow(); $('#prompt').focus() }})));
+  },
+  make(){
+    sheet('Make', '', [
+      {label: 'Make a new app', kind: 'pri', fn: () => run(true)},
+      ...(cur ? [{label: `Change “${app(cur).name}”`, fn: () => run(false)}] : []),
+      {label: 'Clear the prompt', fn: () => { $('#prompt').value = ''; grow() }},
+      {label: 'Engine settings', fn: engineSheet}]);
+  }
+};
+document.querySelectorAll('[data-hold]').forEach(el => hold(el, e => holds[el.dataset.hold]?.(e)));
+
+/* ---------- shelf ---------- */
+function renderShelf(){
+  const now = Date.now();
+  $('#shelf').innerHTML = [...apps].sort((a, b) => b.created - a.created).map(a => {
+    const left = expiry(a) - now, k = keptToday(a);
+    const cls = ['card', a.id === cur ? 'cur' : '', k ? 'kept' : '', !k && left < 3600e3 ? 'soon' : ''].join(' ');
+    return `<button class="${cls}" data-id="${esc(a.id)}"><strong>${esc(a.name)}</strong><span>${k ? 'Kept · ' : ''}gone in ${dur(left)}</span></button>`;
+  }).join('');
+  $('#shelf').querySelectorAll('.card').forEach(c => { c.onclick = () => open(c.dataset.id); hold(c, () => appMenu(c.dataset.id)) });
+}
+function appMenu(id){
+  const a = app(id); if (!a) return;
+  sheet(a.name, `<p>${keptToday(a) ? 'Kept for today.' : 'Not kept.'} Gone in ${dur(expiry(a) - Date.now())}. ${a.versions.length} earlier version${a.versions.length === 1 ? '' : 's'}.</p>`, [
+    {label: keptToday(a) ? 'Kept until midnight ✓' : 'Keep until midnight', kind: 'pri', fn: () => { a.keptAt = Date.now(); save(); renderShelf(); toast(`“${a.name}” kept until midnight.`) }},
+    {label: 'Open', fn: () => open(id)},
+    {label: 'Rename', fn: () => sheet('Rename', `<label for="rn">Name</label><input id="rn" value="${esc(a.name)}" maxlength="40">`, [
+      {label: 'Save name', kind: 'pri', fn: s => { a.name = s.querySelector('#rn').value.trim() || a.name; save(); renderShelf(); if (cur === id) $('#appname').textContent = a.name }}, {label: 'Cancel'}])},
+    ...(a.versions.length ? [{label: 'Undo last change', fn: () => undo(id)}] : []),
+    {label: 'Clear its data', fn: () => { a.state = {}; save(); if (cur === id) show(id); toast('Data cleared.') }},
+    {label: 'Duplicate', fn: () => { const b = mk(a.name + ' copy', a.code ? {kind: 'react', code: a.code} : {kind: 'html', html: a.html}); open(b.id) }},
+    {label: 'Copy code', fn: () => copy(a.code || a.html)},
+    {label: 'Download code', fn: () => download(a)},
+    {label: 'Let it go now', kind: 'bad', fn: () => { apps = apps.filter(x => x !== a); if (cur === id) { cur = null; show(null) } save(); renderShelf(); toast(`“${a.name}” went nowhere.`) }}
+  ]);
+}
+function undo(id){
+  const a = app(id); if (!a || !a.versions.length) return toast('Nothing to undo.');
+  const v = a.versions.pop(); setContent(a, typeof v === 'string' ? {kind: 'html', html: v} : v); save(); open(id); toast('Went back one version.');
+}
+async function copy(text){ try { await navigator.clipboard.writeText(text); toast('Copied.') } catch { sheet('Copy', '<p>Select and copy:</p><textarea rows="8" readonly>' + esc(text) + '</textarea>', [{label: 'Done'}]) } }
+function download(a){
+  try {
+    const url = URL.createObjectURL(new Blob([a.code || a.html], {type: 'text/plain'}));
+    const l = Object.assign(document.createElement('a'), {href: url, download: a.name.replace(/[^\w\- ]+/g, '').trim() + (a.code ? '.jsx' : '.html')});
+    document.body.append(l); l.click(); l.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000);
+  } catch { copy(a.code || a.html) }
+}
+function setContent(a, c){
+  if (c.kind === 'react') { a.code = c.code; a.html = null } else { a.html = c.html; a.code = null }
+  a.js = null;
+}
+function mk(name, content){
+  const a = {id: Math.random().toString(36).slice(2, 10), name, versions: [], state: {}, created: Date.now(), keptAt: null};
+  setContent(a, content); apps.push(a); save(); renderShelf(); return a;
+}
+
+/* ---------- the runtime: React + kit + tldraw, vendored, booted inside a sandboxed frame ---------- */
+let RT = null, rtP = null, sxP = null;
+const loadRuntime = () => rtP || (rtP = fetch('runtime.json').then(r => { if (!r.ok) throw Error('runtime ' + r.status); return r.json() }).then(j => RT = j).catch(e => { rtP = null; throw e }));
+const loadSucrase = () => sxP || (sxP = new Promise((res, rej) => {
+  if (window.sucraseTransform) return res();
+  const s = document.createElement('script'); s.src = 'sucrase.js'; s.onload = res; s.onerror = () => { sxP = null; rej(Error('Couldn’t load the compiler.')) }; document.head.append(s);
+}));
+
+// Turns whatever the model said into one runnable React module (or a plain HTML page).
+const NO_CODE = 'The model’s reply had no app code in it.';
+function normalize(raw){
+  raw = String(raw || '').replace(/\r\n?/g, '\n').replace(/\t/g, '  ');
+  const blocks = [...raw.matchAll(/```[ \t]*([\w+.-]*)[^\n]*\n([\s\S]*?)(?:```|$)/g)].map(m => ({lang: m[1].toLowerCase(), body: m[2]}));
+  const score = b => (/export\s+default/.test(b.body) ? 4 : 0) + (/\b(function|const|class)\s+App\b/.test(b.body) ? 3 : 0) + (/return\s*\(?\s*</.test(b.body) ? 2 : 0) + (/^(jsx|tsx|js|javascript|typescript|ts|react)$/.test(b.lang) ? 1 : 0) + b.body.length / 1e5;
+  let pick = blocks.length ? blocks.sort((a, b) => score(b) - score(a))[0] : {lang: '', body: raw};
+  let code = pick.body.trim();
+  if ((pick.lang === 'html' || /^\s*(<!doctype|<html)/i.test(code)) && !/^\s*(import|export)\s/m.test(code)) return {kind: 'html', html: code};
+  if (!blocks.length) { const i = code.search(/^(import|export|function|const|let|class|['"]use )/m); if (i < 0) throw Error(NO_CODE); code = code.slice(i) }
+  code = code
+    .replace(/^.*\b(createRoot|hydrateRoot)\s*\(.*$/gm, '')
+    .replace(/^\s*(root|ReactDOM)\.render\s*\([\s\S]*?\)\s*;?\s*$/gm, '')
+    .replace(/^\s*['"]use (client|strict)['"];?\s*$/gm, '')
+    .trim();
+  if (!/export\s+default\b/.test(code) && !/^\s*export\s+(function|const)\s+App\b/m.test(code)) {
+    const names = [...code.matchAll(/^\s*(?:export\s+)?(?:function\s+([A-Z]\w*)|(?:const|let|var|class)\s+([A-Z]\w*)\s*(?:=|extends))/gm)].map(m => m[1] || m[2]);
+    const n = names.includes('App') ? 'App' : names[names.length - 1];
+    if (!n) throw Error(NO_CODE);
+    code += `\nexport default ${n};`;
+  }
+  return {kind: 'react', code};
+}
+const compile = code => window.sucraseTransform(code, {transforms: ['typescript', 'jsx', 'imports'], jsxRuntime: 'automatic', production: true, filePath: 'App.tsx'}).code;
+
+// Runs inside the frame (stringified into srcdoc). Keep it free of outside references.
+function frameBoot(HOLD_MS){
+  const post = m => parent.postMessage(Object.assign({nw: 1}, m), '*');
+  const mem = () => { const m = new Map(); return {getItem: k => m.has(k) ? m.get(k) : null, setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k), clear: () => m.clear(), key: i => [...m.keys()][i] ?? null, get length(){ return m.size }} };
+  for (const k of ['localStorage', 'sessionStorage']) { try { window[k].getItem('x') } catch { try { Object.defineProperty(window, k, {value: mem(), configurable: true}) } catch {} } }
+  const run = src => { const s = document.createElement('script'); s.textContent = src; document.head.appendChild(s); s.remove() };
+  addEventListener('error', e => post({k: 'error', message: String(e.message || e.error || 'Script error')}));
+  // tldraw preloads its icons with img.decode(), which rejects inside this sandbox; it's only a cache warm-up.
+  addEventListener('unhandledrejection', e => { if (e.reason && e.reason.name === 'EncodingError') return e.preventDefault(); post({k: 'error', message: String(e.reason && e.reason.message || e.reason)}) });
+  let booted = false;
+  addEventListener('message', e => { const d = e.data; if (e.source !== parent || !d || !d.nwBoot || booted) return; booted = true; boot(d) });
+  const b64url = (b64, type) => { const bin = atob(b64), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return URL.createObjectURL(new Blob([u], {type})) };
+  function boot({rt, code, state}){
+    window.__NW_STATE = state || {};
+    window.NW = {};
+    if (rt.plex) { const ff = document.createElement('style'); ff.textContent = Object.entries(rt.plex).map(([w, b]) => `@font-face{font-family:"IBM Plex Mono";font-weight:${w};src:url(${b64url(b, 'font/woff2')}) format("woff2")}`).join(''); document.head.appendChild(ff) }
+    run(rt.core);
+    window.React = NW.React;
+    let tlP;
+    NW.loadTldraw = () => tlP || (tlP = new Promise((res, rej) => {
+      try {
+        const st = document.createElement('style'); st.textContent = rt.tlcss; document.head.appendChild(st);
+        const icon = URL.createObjectURL(new Blob([rt.iconsSvg], {type: 'image/svg+xml'})), fu = {}, fonts = {};
+        for (const [k, v] of Object.entries(rt.fonts)) fu[k] = b64url(v, 'font/woff2');
+        for (const [k, v] of Object.entries(rt.fontMap)) fonts[k] = fu[v];
+        NW.tldrawAssets = {icons: Object.fromEntries(rt.iconNames.map(n => [n, icon + '#' + n])), embedIcons: Object.fromEntries((rt.embedNames || []).map(n => [n, ''])), fonts};
+        const en = URL.createObjectURL(new Blob([rt.enJson || '{}'], {type: 'application/json'}));
+        NW.tldrawAssets.translations = Object.fromEntries((rt.langNames || ['en']).map(n => [n, en]));
+        run(rt.tldraw); res(NW.tldraw);
+      } catch (e) { rej(e) }
+    }));
+    run(rt.kit);
+    NW.kit = window.NWKit;
+    if (/require\(\s*['"]tldraw['"]\s*\)/.test(code)) NW.loadTldraw();
+    const Icon = name => function NwIcon(p){ const s = (p && p.size) || 20; return NW.React.createElement('span', {'aria-hidden': true, title: name, style: {display: 'inline-block', width: s, height: s, borderRadius: 6, border: '2px solid currentColor', opacity: .55, verticalAlign: 'middle'}}) };
+    const iconLib = new Proxy({}, {get: (t, k) => k === '__esModule' ? true : Icon(String(k))});
+    const cls = (...a) => a.flat(Infinity).flatMap(x => !x ? [] : typeof x === 'object' ? Object.keys(x).filter(k => x[k]) : [x]).join(' ');
+    const mods = {react: NW.React, 'react-dom': NW.ReactDOM, 'react-dom/client': NW.ReactDOMClient, 'react/jsx-runtime': NW.JSX, 'react/jsx-dev-runtime': NW.JSX, nowhere: NW.kit,
+      uuid: {v4: () => crypto.randomUUID()}, nanoid: {nanoid: () => crypto.randomUUID().replace(/-/g, '').slice(0, 21)}, clsx: Object.assign(cls, {default: cls, clsx: cls}), classnames: Object.assign(cls, {default: cls})};
+    window.__nwRequire = n => {
+      if (n === 'tldraw' || n === '@tldraw/tldraw') { if (!NW.tldraw) throw Error('tldraw didn’t load.'); return NW.tldraw }
+      if (n in mods) return mods[n];
+      if (/\.(css|scss|sass|less)$/.test(n)) return {};
+      if (/^(lucide-react|react-feather|react-icons(\/.*)?|@heroicons\/.*|@radix-ui\/react-icons|@phosphor-icons\/react)$/.test(n)) return iconLib;
+      throw Error('Nowhere apps can only import react, nowhere and tldraw, but this one imported "' + n + '".');
+    };
+    window.__nwModule = {exports: {}};
+    window.__nwDone = 0;
+    run('(function(require,module,exports){' + code + '\n;window.__nwDone=1})(__nwRequire,__nwModule,__nwModule.exports)');
+    if (!window.__nwDone) return;
+    const ex = __nwModule.exports;
+    let App = ex.default || ex.App;
+    if (App && typeof App === 'object' && App.default) App = App.default;
+    if (typeof App !== 'function') App = Object.values(ex).find(v => typeof v === 'function' && /^[A-Z]/.test(v.name || ''));
+    if (typeof App !== 'function') return post({k: 'error', message: 'The app has no default export (export default function App).'});
+    NW.kit.__mount(document.getElementById('root'), App);
+    requestAnimationFrame(() => requestAnimationFrame(() => post({k: 'mounted'})));
+  }
+  // Hold anything for HOLD_MS to ask Nowhere to change just that element.
+  let t, x, y, el;
+  addEventListener('pointerdown', e => { el = e.target; x = e.clientX; y = e.clientY; clearTimeout(t); post({k: 'down', x, y});
+    t = setTimeout(() => { const h = el.outerHTML || ''; post({k: 'hold', tag: el.tagName.toLowerCase(), text: (el.textContent || '').trim().slice(0, 80), html: h.length > 900 ? h.slice(0, 900) + '…' : h}) }, HOLD_MS) }, true);
+  addEventListener('pointermove', e => { if (Math.hypot(e.clientX - x, e.clientY - y) > 10) { clearTimeout(t); post({k: 'up'}) } }, true);
+  ['pointerup', 'pointercancel'].forEach(n => addEventListener(n, () => { clearTimeout(t); post({k: 'up'}) }, true));
+  post({k: 'ready'});
+}
+const HOLD_MS = 1000;
+const SRCDOC = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>html,body{margin:0;height:100%;background:#1f2a24}</style></head><body><div id="root"></div><script>(${frameBoot})(${HOLD_MS})<\/script></body></html>`;
+const htmlProbe = `<script>(${frameBoot})(${HOLD_MS})<\/script>`;
+
+let pending = null, bootMsg = null, lastCrash = null;
+function mountApp(a){
+  return new Promise(async (resolve, reject) => {
+    if (pending) pending.reject(Error('replaced'));
+    pending = null; crashBar(null); camOff();
+    const frame = $('#frame');
+    try {
+      frame.dataset.app = a.id;
+      if (!a.code) { bootMsg = null; frame.srcdoc = /<\/body>/i.test(a.html) ? a.html.replace(/<\/body>/i, htmlProbe + '</body>') : a.html + htmlProbe; return resolve() }
+      await Promise.all([loadRuntime(), loadSucrase()]);
+      if (!a.js) { try { a.js = compile(a.code) } catch (e) { throw Error('Syntax error: ' + e.message) } }
+      const p = pending = {resolve, reject, timer: setTimeout(() => { if (pending === p) { pending = null; reject(Error('The app didn’t start within 20 seconds.')) } }, 20000)};
+      bootMsg = {nwBoot: 1, rt: RT, code: a.js, state: a.state || {}};
+      frame.srcdoc = SRCDOC;
+    } catch (e) { reject(e) }
+  });
+}
+function show(id){
+  const a = id && app(id);
+  $('#stage').classList.toggle('has', !!a); document.body.classList.toggle('open', !!a);
+  $('#appname').textContent = a ? a.name : '';
+  $('#prompt').placeholder = a ? `Change “${a.name}”…` : 'A grocery list I can share…';
+  if (!a) { camOff(); $('#frame').srcdoc = ''; $('#frame').dataset.app = ''; crashBar(null); return Promise.resolve() }
+  return mountApp(a).catch(e => { if (e.message !== 'replaced') crashBar(e.message) });
+}
+function open(id){ cur = id; save(); renderShelf(); return show(id) }
+$('#close').onclick = () => { cur = null; save(); show(null); renderShelf(); $('#prompt').focus() };
+$('#appname').onclick = () => appMenu(cur);
+function crashBar(msg){ lastCrash = msg; $('#crash').classList.toggle('on', !!msg); $('#crash span').textContent = msg ? 'App error: ' + msg : '' }
+function fixCrash(){ if (lastCrash) run(false, 'Fix this error: ' + lastCrash) }
+$('#fixit').onclick = fixCrash;
+
+const ring = $('#ring');
+addEventListener('message', e => {
+  const frame = $('#frame');
+  if (e.source !== frame.contentWindow || !e.data || !e.data.nw) return;
+  const d = e.data, a = app(frame.dataset.app);
+  if (d.k === 'ready' && bootMsg) frame.contentWindow.postMessage(bootMsg, '*');
+  else if (d.k === 'mounted' && pending) { const p = pending; setTimeout(() => { if (pending === p) { pending = null; clearTimeout(p.timer); p.resolve() } }, 900) }
+  else if (d.k === 'error') {
+    window.__nwErrors && window.__nwErrors.push(d.message);
+    if (pending) { const p = pending; pending = null; clearTimeout(p.timer); p.reject(Error(d.message)) } else crashBar(d.message);
+  }
+  else if (d.k === 'save' && a) { a.state = a.state || {}; a.state[d.key] = d.value; save() }
+  else if (d.k === 'ask') answer(d);
+  else if (d.k === 'cam') d.on ? camOn(d.facing) : camOff();
+  else if (d.k === 'down') { const r = frame.getBoundingClientRect(); ring.style.left = r.left + d.x + 'px'; ring.style.top = r.top + d.y + 'px'; ring.style.setProperty('--d', HOLD_MS + 'ms'); ring.classList.remove('on'); clearTimeout(ring.t); ring.t = setTimeout(() => ring.classList.add('on'), 250) }
+  else if (d.k === 'up') { clearTimeout(ring.t); ring.classList.remove('on') }
+  else if (d.k === 'hold') {
+    ring.classList.remove('on'); navigator.vibrate?.(15);
+    const what = d.text ? `the ${d.tag} “${d.text.slice(0, 40)}”` : `this ${d.tag}`;
+    sheet('Change this part', `<p>You held ${esc(what)}.</p><pre>${esc(d.html)}</pre><label for="ch">What should change?</label><textarea id="ch" rows="3" placeholder="Make it bigger and green"></textarea>`, [
+      {label: 'Change it', kind: 'pri', fn: s => { const v = s.querySelector('#ch').value.trim(); if (v) run(false, v, d.html) }},
+      {label: 'Remove it', fn: () => run(false, 'Remove this element and anything that only exists to support it.', d.html)},
+      {label: 'Cancel'}]);
+  }
+});
+
+/* ---------- camera for apps: the sandbox can't open it, so Nowhere films and streams frames in ---------- */
+let cam = null;
+async function camOn(facing){
+  camOff(); const me = cam = {};
+  const say = m => $('#frame').contentWindow?.postMessage(m, '*');
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({video: {facingMode: facing || 'environment', width: {ideal: 1280}}, audio: false});
+    if (cam !== me) return s.getTracks().forEach(t => t.stop());
+    const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.srcObject = s; me.s = s; await v.play();
+    const tick = async () => {
+      if (cam !== me) return;
+      if (v.videoWidth) { const k = Math.min(1, 960 / v.videoWidth); try { const bmp = await createImageBitmap(v, {resizeWidth: Math.round(v.videoWidth * k), resizeHeight: Math.round(v.videoHeight * k)}); if (cam === me) $('#frame').contentWindow?.postMessage({nwCam: bmp}, '*', [bmp]) } catch {} }
+      setTimeout(tick, 66);
+    };
+    tick();
+  } catch (e) { if (cam === me) { cam = null; say({nwCamError: e.message || 'denied'}) } }
+}
+function camOff(){ if (cam && cam.s) cam.s.getTracks().forEach(t => t.stop()); cam = null }
+
+/* ---------- apps can ask the local model too (kit: ask()) ---------- */
+let askQ = Promise.resolve();
+function answer(d){
+  const reply = m => $('#frame').contentWindow?.postMessage(Object.assign({nwAnswer: d.id}, m), '*');
+  askQ = askQ.then(async () => {
+    try {
+      const imgs = d.image ? [await imgFromUrl(d.image)] : [];
+      const text = await engines[cfg.engine].run({sys: d.system || 'You are a helpful assistant inside a small app. Answer briefly and plainly.', user: d.prompt, imgs, on: () => {}, sig: new AbortController().signal, plain: true});
+      reply({text: String(text).trim()});
+    } catch (e) { reply({error: e.message || String(e)}) }
+  });
+}
+async function imgFromUrl(url){ const blob = await (await fetch(url)).blob(); return {blob, url, b64: url.split(',')[1]} }
+
+/* ---------- screenshots ---------- */
+async function addShots(files){
+  for (const f of files) {
+    if (!f.type.startsWith('image/')) continue;
+    try {
+      const bmp = await createImageBitmap(f), k = Math.min(1, 1024 / Math.max(bmp.width, bmp.height));
+      const c = Object.assign(document.createElement('canvas'), {width: Math.round(bmp.width * k), height: Math.round(bmp.height * k)});
+      c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+      const url = c.toDataURL('image/jpeg', .85), blob = await new Promise(r => c.toBlob(r, 'image/jpeg', .85));
+      shots.push({blob, url, b64: url.split(',')[1]});
+    } catch { toast('Couldn’t read that image.') }
+  }
+  renderThumbs();
+}
+function renderThumbs(){
+  $('#thumbs').innerHTML = shots.map((s, i) => `<button type="button" class="thumb" data-i="${i}" style="background-image:url(${s.url})" aria-label="Screenshot ${i + 1}"></button>`).join('');
+  $('#thumbs').querySelectorAll('.thumb').forEach(t => {
+    const i = +t.dataset.i, menu = () => sheet('Screenshot', `<img src="${shots[i].url}" alt="">`, [{label: 'Remove', kind: 'bad', fn: () => { shots.splice(i, 1); renderThumbs() }}, {label: 'Keep'}]);
+    t.onclick = menu; hold(t, menu);
+  });
+}
+$('#file').onchange = e => { addShots([...e.target.files]); e.target.value = '' };
+addEventListener('paste', e => { const f = [...(e.clipboardData?.files || [])]; if (f.length) { e.preventDefault(); addShots(f) } });
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('drop', e => { e.preventDefault(); addShots([...(e.dataTransfer?.files || [])]) });
+
+/* ---------- composer: type the moment the page appears ---------- */
+const P = $('#prompt');
+const grow = () => { P.style.height = 'auto'; P.style.height = P.scrollHeight + 'px' };
+P.oninput = grow;
+P.onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#composer').requestSubmit() } };
+$('#composer').onsubmit = e => { e.preventDefault(); run(!cur) };
+const focusPrompt = () => { try { P.focus({preventScroll: true}) } catch {} };
+focusPrompt();
+// iOS only opens the keyboard inside a user gesture: the first touch anywhere that isn't a control focuses the prompt.
+addEventListener('pointerdown', e => { if (!e.target.closest('button,a,input,textarea,label,iframe,#sheet,#shelf')) focusPrompt() }, true);
+// On a keyboard, typing anywhere lands in the prompt.
+addEventListener('keydown', e => {
+  if (e.key.length !== 1 || e.metaKey || e.ctrlKey || e.altKey || document.activeElement === P || $('#sheet').classList.contains('on') || /INPUT|TEXTAREA/.test(document.activeElement?.tagName)) return;
+  focusPrompt();
+});
+
+/* ---------- the model ---------- */
+const SYS = `You are Nowhere, an app maker running on the user's own device. You write ONE React component file.
+
+Reply with a single \`\`\`jsx code block and nothing else. The file must \`export default function App()\`.
+Import ONLY from 'react', 'nowhere' and 'tldraw'. No other packages, no CSS files, no fetch, no localStorage, no alert().
+
+The 'nowhere' kit (mobile-first, press-and-hold built in):
+- Screen({title, actions, footer, pad=true}) full-height page with a header
+- Stack({gap}), Row({gap, wrap, justify}), Grid({min}) layout
+- Button({onPress, onHold, kind:'primary'|'quiet'|'danger', big})
+- Input({value, onChange(v), onSubmit, label, placeholder, type}), TextArea({value, onChange, label, rows}), Toggle({checked, onChange, label}), Slider({value, onChange, min, max, step, label})
+- List({items, render(item,i), onPress(item,i), onHold(item,i), empty}) rows; items with an id use it as key
+- Card({onPress, onHold}), Sheet({open, onClose, title}) bottom sheet, Big (huge number), Muted (dim text)
+- Camera({onCapture(dataUrl), facing}) live camera: tap shutter = photo, hold = flip
+- Canvas({onMount(editor), hideUi, shapeUtils, tools}) a full tldraw whiteboard, saved automatically
+- Sketch({draw(ctx, {t, dt, w, h, pointer}), onPointer(type, {x, y, down}, ctx)}) raw <canvas> animation loop
+- useSaved(key, initial) -> [value, setValue]: like useState but kept by Nowhere. Use it for ALL user data.
+- useHold(onHold, {onPress}) -> props to spread on any element
+- useInterval(fn, ms|null), useNow(ms) -> Date, toast(message), ask(prompt) -> Promise<string> (asks the local model)
+
+Rules:
+- Anything visual, spatial or board-like (drawing, diagrams, maps, mood boards, planning) uses Canvas. Everything else is Screen + kit parts.
+- Records get ids from crypto.randomUUID(). Create, edit and delete must all work: tap to open or toggle, hold to edit or delete, edit in a Sheet.
+- In tldraw, shape text is props.richText: toRichText('text') (import { toRichText } from 'tldraw').
+- Use the kit's look. Inline styles only when needed; colors from var(--nw-accent), var(--nw-dim), var(--nw-card), var(--nw-line).
+- Under 120 lines. No comments. No explanations.
+
+Example:
+\`\`\`jsx
+import { useState } from 'react'
+import { Screen, Stack, Row, Input, Button, List, Sheet, useSaved } from 'nowhere'
+
+export default function App() {
+  const [items, setItems] = useSaved('items', [])
+  const [text, setText] = useState('')
+  const [edit, setEdit] = useState(null)
+  const add = () => { if (!text.trim()) return; setItems([...items, { id: crypto.randomUUID(), text: text.trim(), done: false }]); setText('') }
+  const save = () => { setItems(items.map(x => x.id === edit.id ? edit : x)); setEdit(null) }
+  return <Screen title="Groceries">
+    <Stack>
+      <Row><Input value={text} onChange={setText} onSubmit={add} placeholder="Add an item" /><Button onPress={add}>Add</Button></Row>
+      <List items={items} empty="Nothing to buy."
+        onPress={it => setItems(items.map(x => x.id === it.id ? { ...x, done: !x.done } : x))}
+        onHold={it => setEdit({ ...it })}
+        render={it => <span style={{ textDecoration: it.done ? 'line-through' : 'none' }}>{it.text}</span>} />
+    </Stack>
+    <Sheet open={!!edit} onClose={() => setEdit(null)} title="Edit item">
+      {edit && <Stack>
+        <Input value={edit.text} onChange={v => setEdit({ ...edit, text: v })} onSubmit={save} />
+        <Row><Button onPress={save}>Save</Button><Button kind="danger" onPress={() => { setItems(items.filter(x => x.id !== edit.id)); setEdit(null) }}>Delete</Button></Row>
+      </Stack>}
+    </Sheet>
+  </Screen>
+}
+\`\`\``;
+
+function nameFrom(p){
+  const stop = /^(for|of|to|with|that|and|the|a|an|in|on|my|i|where|which|so)$/i;
+  const ws = String(p).replace(/^(make|build|create)\s+/i, '').replace(/^(an?|the|me)\s+/i, '').replace(/[^\w\s'-]/g, '').split(/\s+/).filter(Boolean).slice(0, 4);
+  while (ws.length > 1 && stop.test(ws[ws.length - 1])) ws.pop();
+  const w = ws.join(' ');
+  return w ? w[0].toUpperCase() + w.slice(1) : 'Screenshot app';
+}
+const status = t => { $('#gstat').textContent = t };
+const shortModel = () => ({chrome: 'Gemini Nano', webllm: cfg.wlText.replace(/-Instruct.*$/, '').replace(/-/g, ' '), ollama: cfg.olText, demo: 'Demo'})[cfg.engine];
+
+let wlLib;
+const wl = {};
+function getWL(model, onP){
+  if (!wl[model]) wl[model] = (async () => {
+    if (!navigator.gpu) throw Error('WebGPU isn’t available in this browser.');
+    wlLib = wlLib || await import('https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.80/+esm');
+    return wlLib.CreateMLCEngine(model, {initProgressCallback: r => { wl[model].progress = r.progress; wl[model].text = r.text; onP && onP(r.progress) }}, {context_window_size: 8192});
+  })().catch(e => { delete wl[model]; throw e });
+  return wl[model];
+}
+let gesture; const gestured = new Promise(r => gesture = r);
+['pointerdown', 'keydown'].forEach(n => addEventListener(n, () => gesture(), {once: true, capture: true}));
+
+const engines = {
+  chrome: {
+    label: 'Built-in (Chrome)',
+    note: 'Gemini Nano, on-device. Desktop Chrome 138+; downloads once.',
+    async warm(onP){
+      const LM = self.LanguageModel; if (!LM) throw Error('No built-in model in this browser.');
+      const a = await LM.availability();
+      if (a === 'unavailable') throw Error('The built-in model is unavailable on this device.');
+      if (a !== 'available') await gestured;
+      const s = await LM.create({monitor(m){ m.addEventListener('downloadprogress', e => onP(e.loaded)) }}); s.destroy();
+    },
+    async run({sys, user, imgs, on, sig}){
+      const LM = self.LanguageModel;
+      if (!LM) throw Error('This browser has no built-in model. Use desktop Chrome 138+, or pick another engine.');
+      const inputs = [{type: 'text', languages: ['en']}].concat(imgs.length ? [{type: 'image'}] : []);
+      if (await LM.availability({expectedInputs: inputs}) === 'unavailable') throw Error(imgs.length ? 'The built-in model can’t read images here. Remove the screenshots or switch engine.' : 'The built-in model is unavailable on this device.');
+      const s = await LM.create({initialPrompts: [{role: 'system', content: sys}], expectedInputs: inputs, expectedOutputs: [{type: 'text', languages: ['en']}], signal: sig,
+        monitor(m){ m.addEventListener('downloadprogress', e => status(`Downloading model ${Math.round(e.loaded * 100)}%`)) }});
+      status('Writing…');
+      let out = '';
+      try { for await (const c of s.promptStreaming([{role: 'user', content: [{type: 'text', value: user}].concat(imgs.map(i => ({type: 'image', value: i.blob})))}], {signal: sig})) { out = out && c.startsWith(out) ? c : out + c; on(out) } }
+      finally { s.destroy() }
+      return out;
+    }
+  },
+  webllm: {
+    label: 'WebLLM (WebGPU)',
+    note: 'Open models on your GPU, in the browser. Qwen2.5-Coder 7B is about 5 GB on first load; 1.5B is about 1 GB.',
+    warm: onP => getWL(cfg.wlText, onP),
+    async run({sys, user, imgs, on, sig}){
+      const model = imgs.length ? cfg.wlVision : cfg.wlText;
+      const p = getWL(model, x => status(`Loading ${model.split('-').slice(0, 3).join(' ')} ${Math.round(x * 100)}%`));
+      const e = await p; sig.addEventListener('abort', () => e.interruptGenerate());
+      status('Writing…');
+      const content = imgs.length ? [{type: 'text', text: user}].concat(imgs.map(i => ({type: 'image_url', image_url: {url: i.url}}))) : user;
+      const msgs = imgs.length ? [{role: 'user', content: [{type: 'text', text: sys + '\n\n'}].concat(content)}] : [{role: 'system', content: sys}, {role: 'user', content}];
+      let out = '';
+      for await (const c of await e.chat.completions.create({messages: msgs, stream: true, temperature: .3, max_tokens: 3500})) { out += c.choices[0]?.delta?.content || ''; on(out) }
+      return out;
+    }
+  },
+  ollama: {
+    label: 'Ollama (this computer)',
+    note: 'Ollama on your machine. Start it with OLLAMA_ORIGINS="*" ollama serve.',
+    async warm(onP){
+      let p = 0; const iv = setInterval(() => onP(p += (0.9 - p) * .08), 300);
+      try { const r = await fetch(cfg.olUrl.replace(/\/$/, '') + '/api/generate', {method: 'POST', body: JSON.stringify({model: cfg.olText, keep_alive: '30m'})}); if (!r.ok) throw Error('Ollama said ' + r.status) }
+      catch (e) { throw Error(`Can’t reach Ollama at ${cfg.olUrl}.`) } finally { clearInterval(iv) }
+    },
+    async run({sys, user, imgs, on, sig}){
+      status('Asking Ollama…');
+      let r;
+      try {
+        r = await fetch(cfg.olUrl.replace(/\/$/, '') + '/api/chat', {method: 'POST', signal: sig, headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({model: imgs.length ? cfg.olVision : cfg.olText, stream: true, keep_alive: '30m', options: {temperature: .3},
+            messages: [{role: 'system', content: sys}, {role: 'user', content: user, images: imgs.map(i => i.b64)}]})});
+      } catch (e) { if (sig.aborted) throw e; throw Error(`Can’t reach Ollama at ${cfg.olUrl}. Is it running with OLLAMA_ORIGINS="*"?`) }
+      if (!r.ok) throw Error(`Ollama said ${r.status}: ${(await r.text()).slice(0, 160)}`);
+      const rd = r.body.getReader(), dec = new TextDecoder(); let buf = '', out = '';
+      status('Writing…');
+      for (;;) {
+        const {done, value} = await rd.read(); if (done) break;
+        buf += dec.decode(value, {stream: true});
+        const lines = buf.split('\n'); buf = lines.pop();
+        for (const l of lines) if (l.trim()) { const j = JSON.parse(l); out += j.message?.content || ''; on(out) }
+      }
+      return out;
+    }
+  },
+  demo: {
+    label: 'Demo (no model)',
+    note: 'Picks a ready-made kit app that fits your words, so you can try everything without a model.',
+    warm: onP => new Promise(res => { let p = 0; const iv = setInterval(() => { onP(p = Math.min(1, p + .04)); if (p >= 1) { clearInterval(iv); res() } }, 120) }),
+    async run({user, on, sig, plain}){
+      if (plain) return 'The demo engine has no model. Pick a real engine to get answers here.';
+      const ask = user.match(/Make this app: ([^\n]*)/), base = user.match(/```jsx\n([\s\S]*?)\n```/);
+      const ex = window.NW_EXAMPLES || [];
+      const pick = ask ? (ex.find(x => x.match.test(ask[1])) || ex.find(x => x.fallback)) : null;
+      const code = pick ? pick.code : base ? base[1] : (ex.find(x => x.fallback) || {}).code;
+      if (!pick) toast('The demo engine can’t change apps. Pick a real engine.');
+      const full = 'Here you go.\n```jsx\n' + code + '\n```'; let out = '';
+      status('Writing (demo)…');
+      for (let i = 0; i < full.length && !sig.aborted; i += 60) { out = full.slice(0, i + 60); on(out); await new Promise(r => setTimeout(r, 8)) }
+      return out;
+    }
+  }
+};
+
+/* ---------- warm the model 1s after launch; the gray takes on color as it loads ---------- */
+const hue = 147 + Math.round(Math.random() * 28 - 14);
+function glow(p){
+  p = Math.max(0, Math.min(1, p || 0));
+  const c = `hsl(${hue} ${(16 * p).toFixed(1)}% ${(24 - 9 * p).toFixed(1)}%)`;
+  document.documentElement.style.setProperty('--bg', c);
+  document.querySelector('meta[name=theme-color]').content = c;
+}
+const warm = {state: 'idle', p: 0, promise: null, err: null};
+function warmup(){
+  if (warm.promise) return warm.promise;
+  const e = engines[cfg.engine];
+  Object.assign(warm, {state: 'loading', p: 0, err: null});
+  paintEngine();
+  const onP = p => { warm.p = Math.max(warm.p, p || 0); glow(warm.p); paintEngine() };
+  warm.promise = Promise.resolve().then(() => e.warm ? e.warm(onP) : null)
+    .then(() => { warm.state = 'ready'; warm.p = 1; glow(1); paintEngine() },
+          err => { warm.state = 'error'; warm.err = err; paintEngine() });
+  return warm.promise;
+}
+function rewarm(){ warm.promise = null; glow(0); warmup() }
+
+async function generate(user, imgs){
+  let raw = '';
+  raw = await engines[cfg.engine].run({sys: SYS, user, imgs, on: t => { raw = t; $('#gcode').textContent = t.slice(-1800) }, sig: busy.signal});
+  return raw;
+}
+async function run(fresh, instruction, focus){
+  if (busy) return;
+  const text = (instruction || P.value).trim();
+  const imgs = instruction ? [] : shots.slice();
+  if (!text && !imgs.length) { toast('Say what to make, or add a screenshot.'); focusPrompt(); return }
+  const base = !fresh && cur ? app(cur) : null;
+  const baseSrc = base && (base.code ? '```jsx\n' + base.code + '\n```' : '```html\n' + base.html + '\n```');
+  const user = base
+    ? `Here is the current app:\n${baseSrc}\n` + (focus ? `The user pressed and held this element:\n\`\`\`html\n${focus}\n\`\`\`\nChange that element as follows: ` : 'Change the app as follows: ') + (text || 'Make it match the attached screenshot(s).') + '\nReturn the complete updated file' + (base.code ? '.' : ', rewritten as a React app on the nowhere kit.')
+    : 'Make this app: ' + (text || 'the app in the screenshot(s).') + (imgs.length ? `\nThe ${imgs.length} attached screenshot(s) show what it should look like and do. Recreate the layout, content and behavior with the kit.` : '');
+  busy = new AbortController();
+  $('#gen').classList.add('on'); $('#make').disabled = true; $('#gcode').textContent = ''; status(warm.state === 'loading' ? `Waiting for ${shortModel()} to load…` : 'Starting…');
+  let target = base, pushed = false;
+  try {
+    let raw = await generate(user, imgs);
+    for (let attempt = 0; ; attempt++) {
+      let cand, err;
+      try {
+        cand = normalize(raw);
+        if (!target) target = mk(nameFrom(text), cand);
+        else { if (!pushed) { target.versions.push(target.code ? {kind: 'react', code: target.code} : {kind: 'html', html: target.html}); if (target.versions.length > 12) target.versions.shift(); pushed = true } setContent(target, cand) }
+        cur = target.id; save(); renderShelf();
+        $('#stage').classList.add('has'); document.body.classList.add('open'); $('#appname').textContent = target.name;
+        status('Starting the app…');
+        await mountApp(target);
+        break;
+      } catch (e) { err = e }
+      if (busy.signal.aborted || attempt >= 2 || cfg.engine === 'demo') { crashBar(err.message); break }
+      status(`Fixing: ${err.message.slice(0, 90)}`); $('#gcode').textContent = '';
+      const src = cand && cand.code ? cand.code : raw.slice(0, 6000);
+      raw = await generate(`This app fails with this error:\n${err.message}\n\nThe code:\n\`\`\`jsx\n${src}\n\`\`\`\nFix it. Return the complete corrected file.`, []);
+    }
+    toast(base ? 'Changed. Hold the name to undo.' : 'Made. It’s gone at midnight unless you keep it.');
+    if (!instruction) { P.value = ''; grow(); shots = []; renderThumbs() }
+  } catch (e) {
+    if (e.name === 'AbortError' || busy.signal.aborted) toast('Stopped.');
+    else sheet('That didn’t work', `<p>${esc(e.message || e)}</p>`, [{label: 'Engine settings', kind: 'pri', fn: engineSheet}, {label: 'Use the demo engine', fn: () => setEngine('demo')}, {label: 'Close'}]);
+  } finally { busy = null; $('#gen').classList.remove('on'); $('#make').disabled = false; renderShelf() }
+}
+$('#gstop').onclick = () => busy && busy.abort();
+hold($('#gstop'), () => busy && busy.abort());
+
+/* ---------- engine settings ---------- */
+function paintEngine(){
+  const e = $('#eng'), s = warm.state;
+  e.querySelector('span').textContent = s === 'loading' ? `${shortModel()} ${Math.round(warm.p * 100)}%` : shortModel();
+  e.className = 'chip ' + (s === 'ready' ? 'ok' : s === 'error' ? 'warn' : s === 'loading' ? 'load' : '');
+  $('#warmline').textContent = s === 'loading' ? `Loading ${shortModel()} in the background. Start typing.` : s === 'error' ? warm.err.message : s === 'ready' ? `${shortModel()} is ready.` : '';
+}
+function setEngine(k){ cfg.engine = k; ls.set('cfg', cfg); rewarm() }
+function engineSheet(){
+  const avail = {chrome: 'LanguageModel' in self, webllm: !!navigator.gpu, ollama: true, demo: true};
+  const opts = Object.entries(engines).map(([k, v]) => `<label class="opt"><input type="radio" name="en" value="${k}" ${cfg.engine === k ? 'checked' : ''} style="width:auto;margin-top:5px"><span>${esc(v.label)}${avail[k] ? '' : ' (not detected here)'}<small>${esc(v.note)}</small></span></label>`).join('');
+  const wlModels = ['Qwen2.5-Coder-7B-Instruct-q4f16_1-MLC', 'Qwen2.5-Coder-3B-Instruct-q4f16_1-MLC', 'Qwen2.5-Coder-1.5B-Instruct-q4f16_1-MLC', 'Llama-3.1-8B-Instruct-q4f16_1-MLC'];
+  sheet('Engine', `${warm.state === 'error' ? `<p>Last load failed: ${esc(warm.err.message)}</p>` : ''}<p>Where the model runs. Everything stays on your device.</p>${opts}
+    <label for="wt">WebLLM model</label><input id="wt" list="wlm" value="${esc(cfg.wlText)}"><datalist id="wlm">${wlModels.map(m => `<option value="${m}">`).join('')}</datalist>
+    <label for="wv">WebLLM screenshot model</label><input id="wv" value="${esc(cfg.wlVision)}">
+    <label for="ou">Ollama address</label><input id="ou" value="${esc(cfg.olUrl)}">
+    <label for="ot">Ollama model</label><input id="ot" value="${esc(cfg.olText)}">
+    <label for="ov">Ollama screenshot model</label><input id="ov" value="${esc(cfg.olVision)}">`, [
+    {label: 'Save', kind: 'pri', fn: s => {
+      cfg.engine = s.querySelector('input[name=en]:checked').value;
+      for (const [id, k] of [['wt', 'wlText'], ['wv', 'wlVision'], ['ou', 'olUrl'], ['ot', 'olText'], ['ov', 'olVision']]) cfg[k] = s.querySelector('#' + id).value.trim() || cfg[k];
+      ls.set('cfg', cfg); rewarm(); toast('Engine: ' + shortModel());
+    }},
+    {label: 'Cancel'}]);
+}
+
+/* ---------- clock + start ---------- */
+function tick(){
+  const n = new Date(), mid = new Date(n.getFullYear(), n.getMonth(), n.getDate() + 1);
+  $('#clock').textContent = n.getHours() === 23 ? '11 pm grace' : dur(mid - n) + ' left';
+  $('#clock').title = 'Until midnight';
+  sweep(); renderShelf();
+}
+$('#clock').onclick = holds.rule;
+$('#eng').onclick = engineSheet;
+$('#mark').onclick = holds.about;
+
+const shared = new URLSearchParams(location.search).get('text');
+if (shared) { P.value = shared; history.replaceState(null, '', location.pathname) }
+glow(0); paintEngine(); grow();
+setTimeout(warmup, 1000);
+setTimeout(() => { loadRuntime().catch(() => {}); loadSucrase().catch(() => {}) }, 400);
+
+(async () => {
+  try { apps = (await idb.get('apps')) || [] } catch { apps = [] }
+  const old = ls.get('apps', null);
+  if (old && old.length) { apps = apps.concat(old.filter(o => !apps.some(a => a.id === o.id)).map(o => Object.assign({state: {}, versions: []}, o))); try { localStorage.removeItem('nowhere:apps') } catch {} save() }
+  apps.forEach(a => { a.versions = a.versions || []; a.state = a.state || {} });
+  tick(); setInterval(tick, 30000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) tick() });
+  if (cur && app(cur)) show(cur); else { cur = null; show(null) }
+})();
+
+// Hooks for the fuzz suite.
+window.__nwErrors = [];
+window.__nwTest = {normalize, compile, loadRuntime, loadSucrase, mountApp, open, mk, app: id => app(id), apps: () => apps, glow, warm, engines, run: (t, fresh = true) => { P.value = t; return run(fresh) }, isBusy: () => !!busy, setEngine};
+
+if ('serviceWorker' in navigator && !inFrame && location.protocol !== 'file:') { try { navigator.serviceWorker.register('sw.js').catch(() => {}) } catch {} }
+}
+</script>
+</body>
+</html>
